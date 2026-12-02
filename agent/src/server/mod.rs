@@ -150,10 +150,17 @@ pub struct App {
 
 type Shared = State<Arc<App>>;
 
+/// 服务端启动时间（管理后台“服务器信息”用）。
+static STARTED: std::sync::LazyLock<std::time::SystemTime> =
+    std::sync::LazyLock::new(std::time::SystemTime::now);
+
 pub fn router(app: Arc<App>) -> Router {
+    std::sync::LazyLock::force(&STARTED);
     // 需要登录的部分：网页、设备列表、ICE、登出、查看端 WebSocket
     let admin = Router::new()
         .route("/api/devices", get(api_devices))
+        .route("/api/devices/remove", post(api_device_remove))
+        .route("/api/server", get(api_server))
         .route("/api/ice", get(api_ice))
         .route("/api/sessions", get(api_sessions))
         .route("/api/logout", any(auth::handle_logout))
@@ -352,6 +359,63 @@ fn client_ip(peer: Option<Extension<ConnectInfo<tls::Peer>>>, headers: &HeaderMa
     peer.map(|a| a.ip().to_canonical().to_string()).unwrap_or_default()
 }
 
+#[derive(serde::Deserialize)]
+struct RemoveReq {
+    id: String,
+    #[serde(default)]
+    domain: String,
+}
+
+/// 是否可管理（移除）某个域的设备：系统管理员，或该域的所有者/管理员。
+fn can_manage(who: &auth::Identity, domain: &str) -> bool {
+    who.is_system() || (who.domain == domain && matches!(who.role.as_str(), "owner" | "admin"))
+}
+
+/// 从列表移除离线设备。域成员只能操作本域设备（忽略传入的 domain）。
+async fn api_device_remove(
+    State(app): Shared,
+    Extension(who): Extension<auth::Identity>,
+    Json(req): Json<RemoveReq>,
+) -> Response {
+    let domain = if who.is_system() {
+        req.domain
+    } else {
+        who.domain.clone()
+    };
+    if !can_manage(&who, &domain) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "只有管理员可以移除设备"})),
+        )
+            .into_response();
+    }
+    match app.hub.remove(&domain, &req.id) {
+        Ok(()) => Json(serde_json::json!({"ok": true})).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e})),
+        )
+            .into_response(),
+    }
+}
+
+/// 服务器信息：版本、启动时间、TURN 是否开启；系统管理员额外拿到全局 Agent 令牌（用于生成安装命令）。
+async fn api_server(
+    State(app): Shared,
+    Extension(who): Extension<auth::Identity>,
+) -> impl IntoResponse {
+    let mut out = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "started": util::rfc3339(*STARTED),
+        "turn": app.turn.is_some(),
+        "allow_register": app.cfg.allow_register,
+    });
+    if who.is_system() {
+        out["agent_token"] = serde_json::json!(app.cfg.agent_token);
+    }
+    Json(out)
+}
+
 /// 浏览器的 ICE 服务器配置：每次签发 1 小时有效的临时 TURN 凭证。
 async fn api_ice(State(app): Shared, headers: HeaderMap) -> impl IntoResponse {
     let mut servers = vec![];
@@ -401,12 +465,13 @@ async fn ws_agent(
     let Some(domain) = agent_domain(&app, token) else {
         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     };
-    let Some(info) = hub::AgentInfo::from_query(&q) else {
+    let Some(mut info) = hub::AgentInfo::from_query(&q) else {
         return (StatusCode::BAD_REQUEST, "id required").into_response();
     };
+    info.addr = ip;
     match ws {
         Ok(ws) => {
-            ws.on_upgrade(move |sock| async move { app.hub.handle_agent(sock, domain, info, ip).await })
+            ws.on_upgrade(move |sock| async move { app.hub.handle_agent(sock, domain, info).await })
         }
         Err(e) => e.into_response(),
     }

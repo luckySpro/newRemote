@@ -27,6 +27,7 @@ pub struct AgentInfo {
     pub os_version: String,
     pub desktop: bool,
     pub shell: bool,
+    pub addr: String, // 接入时的来源 IP（服务端看到的地址）
 }
 
 impl AgentInfo {
@@ -46,6 +47,7 @@ impl AgentInfo {
             // 旧版 Agent 不带能力参数：默认视为有桌面
             desktop: g("desktop") != "0",
             shell: g("shell") == "1",
+            addr: String::new(),
         })
     }
 }
@@ -60,12 +62,13 @@ pub struct DeviceView {
     pub arch: String,
     pub version: String,
     pub os_version: String,
-    pub ip: String,
     pub desktop: bool,
     pub shell: bool,
     pub online: bool,
     pub last_seen: String,
     pub viewers: usize,
+    pub addr: String,         // 设备来源 IP
+    pub online_since: String, // 本次上线时间；离线时为最近一次上线时间
 }
 
 /// 活动会话（/api/sessions）：一个查看者连着一台设备。
@@ -132,10 +135,10 @@ fn sanitize_stats(v: &serde_json::Value) -> serde_json::Value {
 
 struct Device {
     info: AgentInfo,
-    ip: String,
     domain: String,
     online: bool,
     last_seen: SystemTime,
+    online_since: SystemTime,
     conn: Option<AgentConn>,
     viewers: HashMap<u64, ViewerHandle>,
 }
@@ -182,12 +185,13 @@ impl Hub {
                 arch: d.info.arch.clone(),
                 version: d.info.version.clone(),
                 os_version: d.info.os_version.clone(),
-                ip: d.ip.clone(),
                 desktop: d.info.desktop,
                 shell: d.info.shell,
                 online: d.online,
                 last_seen: util::rfc3339(d.last_seen),
                 viewers: d.viewers.len(),
+                addr: d.info.addr.clone(),
+                online_since: util::rfc3339(d.online_since),
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -212,7 +216,7 @@ impl Hub {
                     version: d.info.version.clone(),
                     user: v.user.clone(),
                     viewer_ip: v.ip.clone(),
-                    agent_ip: d.ip.clone(),
+                    agent_ip: d.info.addr.clone(),
                     started: util::rfc3339(v.since),
                     secs: now.duration_since(v.since).map(|e| e.as_secs()).unwrap_or(0),
                     stats: stats.map(|(s, _)| s.clone()),
@@ -234,6 +238,20 @@ impl Hub {
         out
     }
 
+    /// 从列表中移除一台离线设备（设备再次上线会重新出现）。
+    pub fn remove(&self, domain: &str, id: &str) -> Result<(), &'static str> {
+        let mut ds = self.devices.lock().unwrap();
+        let key = device_key(domain, id);
+        match ds.get(&key) {
+            None => Err("设备不存在"),
+            Some(d) if d.online => Err("设备在线，不能移除；请先在设备上卸载客户端"),
+            Some(_) => {
+                ds.remove(&key);
+                Ok(())
+            }
+        }
+    }
+
     /// 域被删除：断开该域所有设备与查看者并移出列表。
     pub fn drop_domain(&self, domain: &str) {
         self.devices.lock().unwrap().retain(|_, d| {
@@ -250,7 +268,7 @@ impl Hub {
         });
     }
 
-    pub async fn handle_agent(self: &Hub, sock: WebSocket, domain: String, info: AgentInfo, ip: String) {
+    pub async fn handle_agent(self: &Hub, sock: WebSocket, domain: String, info: AgentInfo) {
         let id = device_key(&domain, &info.id);
         let label = format!("{domain}/{}", info.id);
         let gen = self.next_id();
@@ -270,10 +288,11 @@ impl Hub {
                     os_version: String::new(),
                     desktop: true,
                     shell: false,
+                    addr: String::new(),
                 },
-                ip: String::new(),
                 online: false,
                 last_seen: SystemTime::now(),
+                online_since: SystemTime::now(),
                 conn: None,
                 viewers: HashMap::new(),
             });
@@ -281,9 +300,9 @@ impl Hub {
                 old.kick.notify_one(); // 同 ID 重连，踢掉旧连接
             }
             d.info = info;
-            d.ip = ip;
             d.online = true;
             d.last_seen = SystemTime::now();
+            d.online_since = d.last_seen;
             d.conn = Some(AgentConn {
                 gen,
                 tx: tx.clone(),
@@ -295,7 +314,7 @@ impl Hub {
                 let _ = v
                     .ctrl
                     .try_send(json(serde_json::json!({"type": "agent_reconnected"})));
-                let _ = v.ctrl.try_send(json(serde_json::json!({"type": "session_info", "agent_ip": d.ip, "viewer_ip": v.ip})));
+                let _ = v.ctrl.try_send(json(serde_json::json!({"type": "session_info", "agent_ip": d.info.addr, "viewer_ip": v.ip})));
                 let _ = tx.send(v.join_msg(*vid)); // 新连接上的 Agent 重新登记当前控制端
             }
         }
@@ -378,7 +397,7 @@ impl Hub {
                         stats: None,
                     };
                     // 告诉查看端双方 IP（服务端看到的地址），告诉 Agent 有控制端接入
-                    let _ = h.ctrl.try_send(json(serde_json::json!({"type": "session_info", "agent_ip": d.ip, "viewer_ip": h.ip})));
+                    let _ = h.ctrl.try_send(json(serde_json::json!({"type": "session_info", "agent_ip": d.info.addr, "viewer_ip": h.ip})));
                     if let Some(c) = &d.conn {
                         let _ = c.tx.send(h.join_msg(vid));
                     }

@@ -431,3 +431,80 @@ async fn register_disabled() {
     assert_eq!(me["role"], "system", "创建后系统管理员身份不应被切换：{me}");
     assert!(e.app.auth.domains.exists("acme"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_device_management() {
+    let e = env(true).await;
+    let a = e.addr;
+    let mut owner = Client::default();
+    owner
+        .post(
+            a,
+            "/api/register",
+            serde_json::json!({"domain": "acme", "username": "boss", "password": "password1"}),
+        )
+        .await;
+    let (_, info) = owner.get(a, "/api/domain").await;
+    let tok = info["enroll_token"].as_str().unwrap().to_string();
+    let (_, ws) = dial_agent(a, &tok, "pc1").await;
+    let devs = wait_devices(&mut owner, a, 1).await;
+    assert_eq!(devs[0]["addr"], "127.0.0.1", "{devs:?}");
+    assert!(!devs[0]["online_since"].as_str().unwrap().is_empty());
+
+    // 在线设备不能移除
+    let (code, out) = owner
+        .post(a, "/api/devices/remove", serde_json::json!({"id": "pc1"}))
+        .await;
+    assert_eq!(code, 400, "{out}");
+    // 断开后等离线，再移除
+    drop(ws);
+    for _ in 0..100 {
+        let (_, d) = owner.get(a, "/api/devices").await;
+        if d[0]["online"] == false {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // 普通成员无权移除
+    let (_, inv) = owner
+        .post(
+            a,
+            "/api/domain/invites",
+            serde_json::json!({"role": "member", "hours": 1, "uses": 1}),
+        )
+        .await;
+    let mut mem = Client::default();
+    mem.post(a, "/api/join", serde_json::json!({"domain": "acme", "invite": inv["code"], "username": "m1", "password": "password1"}))
+        .await;
+    assert_eq!(
+        mem.post(a, "/api/devices/remove", serde_json::json!({"id": "pc1"}))
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        owner
+            .post(a, "/api/devices/remove", serde_json::json!({"id": "pc1"}))
+            .await
+            .0,
+        200
+    );
+    wait_devices(&mut owner, a, 0).await;
+
+    // 服务器信息：只有系统管理员拿到全局令牌
+    let (code, srv) = owner.get(a, "/api/server").await;
+    assert_eq!(code, 200);
+    assert_eq!(srv["version"], env!("CARGO_PKG_VERSION"));
+    assert!(srv.get("agent_token").is_none(), "{srv}");
+    let mut sys = Client::default();
+    sys.post(
+        a,
+        "/api/login",
+        serde_json::json!({"username": "admin", "password": "adminpass"}),
+    )
+    .await;
+    assert_eq!(
+        sys.get(a, "/api/server").await.1["agent_token"],
+        "global-token"
+    );
+}

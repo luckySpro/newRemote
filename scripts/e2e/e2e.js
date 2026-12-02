@@ -116,6 +116,13 @@ const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} 
       await dp.keyboard.type('echo dom-$((40+2))\n');
       await dp.waitForFunction(() => document.querySelector('.xterm-rows').textContent.includes('dom-42'), null, { timeout: 8000 });
       check('域设备远程终端', true);
+      // 客户端页：一键安装命令带本域设备注册令牌；概览页统计
+      await dp.goto(base + '/#clients');
+      await dp.waitForFunction(t => document.getElementById('instCmd').textContent.includes(t), info.enroll_token, { timeout: 5000 });
+      check('客户端页安装命令', true);
+      await dp.goto(base + '/#overview');
+      await dp.waitForFunction(() => document.getElementById('stOn').textContent === '1', null, { timeout: 5000 });
+      check('概览页统计', true);
       const inv = await (await dp.request.post(base + '/api/domain/invites', { data: { role: 'member', hours: 24, uses: 1 } })).json();
       const ctx2 = await browser.newContext({ ignoreHTTPSErrors: true });
       const mp = await ctx2.newPage();
