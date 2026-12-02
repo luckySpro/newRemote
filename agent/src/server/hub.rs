@@ -2,6 +2,7 @@
 //! 服务端不解析业务内容：Agent 的文本消息广播给查看者，二进制帧（JPEG）只保留最新一帧；
 //! 查看者的文本消息原样转给 Agent。最后一个查看者离开时向 Agent 发 `stop`。
 
+use super::auth::Identity;
 use super::util;
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
@@ -48,6 +49,7 @@ impl AgentInfo {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct DeviceView {
     pub id: String,
+    pub domain: String, // 所属域；空表示用全局令牌接入（仅系统管理员可见）
     pub name: String,
     pub os: String,
     pub arch: String,
@@ -66,12 +68,14 @@ struct AgentConn {
 }
 
 struct ViewerHandle {
+    kick: Arc<Notify>,
     frames: watch::Sender<Option<axum::body::Bytes>>,
     ctrl: mpsc::Sender<Message>,
 }
 
 struct Device {
     info: AgentInfo,
+    domain: String,
     online: bool,
     last_seen: SystemTime,
     conn: Option<AgentConn>,
@@ -82,6 +86,11 @@ pub struct Hub {
     devices: Mutex<HashMap<String, Device>>,
     seq: AtomicU64,
     turn_port: u16,
+}
+
+/// 设备在 Hub 中的键：不同域可以有同名设备 ID，互不冲突。
+pub fn device_key(domain: &str, id: &str) -> String {
+    format!("{domain}/{id}")
 }
 
 fn json(v: serde_json::Value) -> Message {
@@ -101,12 +110,15 @@ impl Hub {
         self.seq.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub fn list(&self) -> Vec<DeviceView> {
+    /// 登录者可见的设备：系统管理员看全部，域成员只看本域。
+    pub fn list(&self, who: &Identity) -> Vec<DeviceView> {
         let ds = self.devices.lock().unwrap();
         let mut out: Vec<DeviceView> = ds
             .values()
+            .filter(|d| who.can_see(&d.domain))
             .map(|d| DeviceView {
                 id: d.info.id.clone(),
+                domain: d.domain.clone(),
                 name: d.info.name.clone(),
                 os: d.info.os.clone(),
                 arch: d.info.arch.clone(),
@@ -122,8 +134,36 @@ impl Hub {
         out
     }
 
-    pub async fn handle_agent(self: &Hub, sock: WebSocket, info: AgentInfo) {
-        let id = info.id.clone();
+    /// 每个域的 (设备数, 在线数)。
+    pub fn count_by_domain(&self) -> HashMap<String, (usize, usize)> {
+        let mut out: HashMap<String, (usize, usize)> = HashMap::new();
+        for d in self.devices.lock().unwrap().values() {
+            let c = out.entry(d.domain.clone()).or_default();
+            c.0 += 1;
+            c.1 += d.online as usize;
+        }
+        out
+    }
+
+    /// 域被删除：断开该域所有设备与查看者并移出列表。
+    pub fn drop_domain(&self, domain: &str) {
+        self.devices.lock().unwrap().retain(|_, d| {
+            if d.domain != domain {
+                return true;
+            }
+            if let Some(c) = &d.conn {
+                c.kick.notify_one();
+            }
+            for v in d.viewers.values() {
+                v.kick.notify_one();
+            }
+            false
+        });
+    }
+
+    pub async fn handle_agent(self: &Hub, sock: WebSocket, domain: String, info: AgentInfo) {
+        let id = device_key(&domain, &info.id);
+        let label = format!("{domain}/{}", info.id);
         let gen = self.next_id();
         let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
         let kick = Arc::new(Notify::new());
@@ -131,8 +171,9 @@ impl Hub {
         {
             let mut ds = self.devices.lock().unwrap();
             let d = ds.entry(id.clone()).or_insert_with(|| Device {
+                domain: domain.clone(),
                 info: AgentInfo {
-                    id: id.clone(),
+                    id: String::new(),
                     name: String::new(),
                     os: String::new(),
                     arch: String::new(),
@@ -156,7 +197,7 @@ impl Hub {
                 tx: tx.clone(),
                 kick: kick.clone(),
             });
-            println!("agent online: {id} ({}, {})", d.info.name, d.info.os);
+            println!("agent online: {label} ({}, {})", d.info.name, d.info.os);
             // Agent 重连后通知查看者重新协商（WebRTC 或 JPEG）
             for v in d.viewers.values() {
                 let _ = v
@@ -218,11 +259,13 @@ impl Hub {
         }
         drop(tx);
         writer.abort();
-        println!("agent offline: {id}");
+        println!("agent offline: {label}");
     }
 
-    pub async fn handle_viewer(self: &Hub, sock: WebSocket, id: String) {
+    pub async fn handle_viewer(self: &Hub, sock: WebSocket, domain: String, id: String) {
+        let id = device_key(&domain, &id);
         let vid = self.next_id();
+        let kick = Arc::new(Notify::new());
         let (frames_tx, mut frames_rx) = watch::channel(None);
         let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Message>(CTRL_QUEUE);
         let (mut sink, mut stream) = sock.split();
@@ -234,6 +277,7 @@ impl Hub {
                     d.viewers.insert(
                         vid,
                         ViewerHandle {
+                            kick: kick.clone(),
                             frames: frames_tx,
                             ctrl: ctrl_tx,
                         },
@@ -269,7 +313,12 @@ impl Hub {
             }
         });
 
-        while let Some(Ok(msg)) = stream.next().await {
+        loop {
+            let msg = tokio::select! {
+                m = stream.next() => m,
+                _ = kick.notified() => None,
+            };
+            let Some(Ok(msg)) = msg else { break };
             match msg {
                 Message::Text(t) => {
                     let ds = self.devices.lock().unwrap();

@@ -28,11 +28,12 @@ getrandom = { version = "0.2", optional = true }
 include_dir = { version = "0.7", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"], optional = true }
 
 [features]
 default = ["server"]
 # 内置服务端：rdesk-agent server ...（设备中心、管理后台、信令、STUN/TURN、登录）
-server = ["dep:axum", "dep:hmac", "dep:sha2", "dep:sha1", "dep:md-5", "dep:subtle", "dep:getrandom", "dep:include_dir", "dep:rustls", "dep:tokio-rustls"]
+server = ["dep:axum", "dep:hmac", "dep:sha2", "dep:sha1", "dep:md-5", "dep:subtle", "dep:getrandom", "dep:include_dir", "dep:rustls", "dep:tokio-rustls", "dep:pbkdf2"]
 
 
 
@@ -47,6 +48,14 @@ enigo = "0.6"
 # Linux 采集：纯 Rust X11 协议，避免 PipeWire 等系统库依赖，保证单文件可运行
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
+
+# PBKDF2（210000 次）在未优化构建里很慢：开发/测试构建也优化哈希相关 crate
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
 
 [profile.release]
 opt-level = 3
