@@ -26,16 +26,16 @@
 | Linux x64 / arm64 | `rdesk-desktop-linux-amd64.deb` / `-arm64.deb` | `sudo apt install ./rdesk-desktop-linux-amd64.deb` |
 | Linux（免安装） | `rdesk-desktop-linux-x86_64.AppImage` / `-aarch64.AppImage` | `chmod +x` 后双击运行 |
 
-App 有自己的窗口和托盘 / 菜单栏图标，同时承担两种角色：
+App 只有一个窗口（外加托盘 / 菜单栏图标），左侧导航栏在两种角色之间切换，切换时两边页面状态都保留：
 
-- **本机**（主窗口）：填写服务器地址和设备注册令牌后，本机即可被远程；显示 9 位设备 ID、谁在控制、断开所有控制、被控策略、开机自启。
-- **远程管理**（“远程管理其它设备”按钮或托盘菜单）：在 App 窗口里登录服务器管理后台，查看全部终端，直接远程桌面、远程终端、传文件。
+- **本机**：填写服务器地址和设备注册令牌后，本机即可被远程；显示 9 位设备 ID、谁在控制、断开所有控制、被控策略、开机自启。
+- **远程管理**：在同一窗口里登录服务器管理后台，查看全部终端，直接远程桌面、远程终端、传文件。
 
 关闭窗口后 rdesk 仍在后台运行（本机仍可被远程），从托盘 / 菜单栏图标再次打开；托盘菜单“退出 rdesk”才完全退出。
 App 用 Tauri（系统 WebView）实现，源码在 `app/`；后台服务就是随包安装的 `rdesk-agent`。
 Linux 上 App 依赖系统 WebKitGTK（.deb 会自动安装依赖）；无图形界面的服务器仍用单文件 `rdesk-agent`。
 
-| 本机（主窗口） | 远程管理窗口 | 首次设置 |
+| 本机 | 远程管理 | 首次设置 |
 |---|---|---|
 | ![本机](docs/screenshots/app-local.png) | ![远程管理](docs/screenshots/app-console.png) | ![首次设置](docs/screenshots/desktop-first-run.png) |
 

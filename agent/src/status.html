@@ -153,7 +153,7 @@ async function loadConfig() {
   try { const r = await fetch('/config.json', { cache: 'no-store' }); if (!r.ok) return; c = await r.json(); } catch { return; }
   document.title = 'rdesk';
   $('#title').textContent = 'rdesk';
-  $('#subtitle').textContent = inApp ? '本机状态与服务器设置。关闭窗口后 rdesk 仍在后台运行，可从托盘 / 菜单栏图标再次打开。' : '本机客户端界面：服务器设置与远程状态（每秒刷新）。关闭此页面不影响后台运行。';
+  $('#subtitle').textContent = inApp ? '本机状态与服务器设置。远程管理其它设备请点左侧“远程管理”；关闭窗口后 rdesk 仍在后台运行。' : '本机客户端界面：服务器设置与远程状态（每秒刷新）。关闭此页面不影响后台运行。';
   $('#desk').hidden = false;
   $('#f-server').value = c.server || '';
   $('#f-token').value = '';
@@ -163,8 +163,8 @@ async function loadConfig() {
   $('#f-autostart').checked = c.configured ? !!c.autostart : true;
   $('#paths').textContent = `设置文件：${c.config_path} · 日志：${c.log_path}`;
   if (c.server) { $('#console').href = consoleUrl(c.server); $('#console').hidden = false; }
-  // 在 rdesk 桌面 App 里：管理后台在 App 的“远程管理”窗口打开；退出用托盘/菜单栏里的“退出 rdesk”
-  if (inApp) { $('#console').removeAttribute('target'); $('#console').textContent = '远程管理其它设备'; $('#quit').hidden = true; }
+  // 在 rdesk 桌面 App 里：“远程管理”和“退出”在 App 左侧导航栏
+  if (inApp) { $('#console').hidden = true; $('#quit').hidden = true; }
   $('#welcome').hidden = c.configured;
   $('#setup-title').textContent = c.configured ? '服务器设置' : '开始使用';
   if (!c.configured) $('#setup-card').hidden = false;
