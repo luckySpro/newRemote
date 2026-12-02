@@ -13,7 +13,8 @@ use tokio_tungstenite::tungstenite::Message;
 struct Config {
     server: String,
     token: String,
-    id: String,
+    id: String, // 机器 ID（默认主机名）：旧版协议的设备 ID，现在只用于兼容与显示
+    id_explicit: bool,
     name: String,
     fps: u32,
     quality: u8,
@@ -39,6 +40,7 @@ fn parse_args(raw: &[String]) -> Config {
         server: std::env::var("RDESK_SERVER").unwrap_or_else(|_| "ws://127.0.0.1:8080".into()),
         token: std::env::var("RDESK_AGENT_TOKEN").unwrap_or_default(),
         id: host.clone(),
+        id_explicit: false,
         name: host,
         fps: 15,
         quality: 60,
@@ -57,7 +59,10 @@ fn parse_args(raw: &[String]) -> Config {
         match a.as_str() {
             "--server" => c.server = v,
             "--token" => c.token = v,
-            "--id" => c.id = v,
+            "--id" => {
+                c.id = v;
+                c.id_explicit = true;
+            }
             "--name" => c.name = v,
             "--fps" => c.fps = v.parse().unwrap_or(15).clamp(1, 60),
             "--bitrate" => c.bitrate_kbps = v.parse().unwrap_or(2500).clamp(200, 20000),
@@ -67,6 +72,60 @@ fn parse_args(raw: &[String]) -> Config {
         }
     }
     c
+}
+
+/// 本机设备身份：设备密钥 uid（首次运行随机生成，用来向服务器认领自己的数字 ID）
+/// 与各服务器分配的数字 ID（服务器数据丢失时提示服务器沿用原 ID）。
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct DeviceState {
+    uid: String,
+    #[serde(default)]
+    ids: std::collections::BTreeMap<String, String>,
+}
+
+impl DeviceState {
+    fn load(path: &std::path::Path) -> Self {
+        let mut st: DeviceState = std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        if st.uid.len() < 16 {
+            let mut b = [0u8; 16];
+            getrandom::getrandom(&mut b).expect("系统随机数不可用");
+            st.uid = b.iter().map(|x| format!("{x:02x}")).collect();
+            st.save(path);
+        }
+        st
+    }
+
+    fn save(&self, path: &std::path::Path) {
+        let write = || -> std::io::Result<()> {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                o.mode(0o600);
+            }
+            use std::io::Write;
+            o.open(path)?.write_all(&serde_json::to_vec_pretty(self).unwrap_or_default())
+        };
+        if let Err(e) = write() {
+            eprintln!("保存设备身份 {} 失败：{e}（每次启动会被当作新设备）", path.display());
+        }
+    }
+}
+
+/// 数字设备 ID 显示为 123 456 789。
+pub fn fmt_id(id: &str) -> String {
+    if id.len() == 9 && id.bytes().all(|b| b.is_ascii_digit()) {
+        format!("{} {} {}", &id[..3], &id[3..6], &id[6..])
+    } else {
+        id.to_string()
+    }
 }
 
 /// 从 ws(s)://host:port 中取主机名，解析出 STUN 地址（优先 IPv4）。
@@ -172,9 +231,12 @@ async fn session(
     cfg: &Config,
     input_tx: &std::sync::mpsc::Sender<input::InputEvent>,
     local: &Arc<std::sync::Mutex<Local>>,
+    dev: &mut DeviceState,
+    state_path: &std::path::Path,
 ) -> anyhow::Result<()> {
+    let hint = dev.ids.get(&cfg.server).cloned().unwrap_or_default();
     let url = format!(
-        "{}/ws/agent?token={}&id={}&name={}&os={}&arch={}&desktop={}&shell=1&ver={}&osver={}",
+        "{}/ws/agent?token={}&id={}&name={}&os={}&arch={}&desktop={}&shell=1&ver={}&osver={}&uid={}&num={}",
         cfg.server.trim_end_matches('/'),
         enc(&cfg.token),
         enc(&cfg.id),
@@ -183,7 +245,9 @@ async fn session(
         std::env::consts::ARCH,
         cfg.desktop as u8,
         env!("CARGO_PKG_VERSION"),
-        enc(&cfg.os_version)
+        enc(&cfg.os_version),
+        enc(&dev.uid),
+        enc(&hint)
     );
     let (ws, _) = match tokio_tungstenite::connect_async(url).await {
         Ok(x) => x,
@@ -192,7 +256,7 @@ async fn session(
             return Err(e.into());
         }
     };
-    println!("已连接服务器 {}，设备 ID：{}", cfg.server, cfg.id);
+    println!("已连接服务器 {}（机器 ID：{}）", cfg.server, cfg.id);
     {
         let mut l = local.lock().unwrap();
         l.connected_since = Some(Instant::now());
@@ -275,6 +339,15 @@ async fn session(
                         let port = v["stun_port"].as_u64().unwrap_or(0) as u16;
                         stun = if port == 0 { None } else { resolve_stun(&cfg.server, port) };
                         if let Some(s) = stun { println!("STUN 服务器 {s}"); }
+                        // 服务器分配的数字设备 ID（旧版服务器不发，仍用机器 ID）
+                        if let Some(num) = v["device_id"].as_str().filter(|n| !n.is_empty() && n.len() <= 32) {
+                            println!("设备 ID：{}", fmt_id(num));
+                            local.lock().unwrap().id = num.to_string();
+                            if dev.ids.get(&cfg.server).map(String::as_str) != Some(num) {
+                                dev.ids.insert(cfg.server.clone(), num.to_string());
+                                dev.save(state_path);
+                            }
+                        }
                     }
                     Some("webrtc_offer") => {
                         streams.retain(|s| s.sid == "jpeg" || !s.stop.load(Ordering::Relaxed));
@@ -432,9 +505,14 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
     }
 
     cfg.os_version = stats::os_version();
+    let state_path = service::state_path(cfg.id_explicit.then_some(cfg.id.as_str()));
+    let mut dev = DeviceState::load(&state_path);
+    println!("设备身份文件：{}", state_path.display());
     let local = Arc::new(std::sync::Mutex::new(Local {
         server: cfg.server.clone(),
-        id: cfg.id.clone(),
+        // 连上服务器前先显示上次分配的数字 ID
+        id: dev.ids.get(&cfg.server).cloned().unwrap_or_default(),
+        host: cfg.id.clone(),
         name: cfg.name.clone(),
         desktop: cfg.desktop,
         os_version: cfg.os_version.clone(),
@@ -445,7 +523,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
     let input_tx = spawn_input();
     let mut backoff = 1u64;
     loop {
-        match session(&cfg, &input_tx, &local).await {
+        match session(&cfg, &input_tx, &local, &mut dev, &state_path).await {
             Ok(()) => { eprintln!("连接关闭"); backoff = 1; }
             Err(e) => eprintln!("连接错误：{e:#}"),
         }

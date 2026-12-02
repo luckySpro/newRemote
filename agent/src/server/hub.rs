@@ -4,22 +4,33 @@
 //! 例外（只读旁路，不改变转发）：查看端每 2 秒发的 `view_stats` 会顺带记下最新一份，
 //! 供 /api/sessions 列出活动会话；查看者进出时通知 Agent（viewer_join/viewer_leave），
 //! 并告诉查看端双方的 IP（session_info），用于远程状态面板。
+//!
+//! 设备 ID：服务端在设备首次接入时分配 9 位数字 ID（全局唯一，跨域不重复），连同设备资料持久化到
+//! 与域数据同目录的 devices.json，重启、改主机名都不变。设备靠 Agent 本机生成的随机设备密钥（uid）
+//! 认领自己的数字 ID，服务端只存其 SHA-256；旧版 Agent 没有 uid，按 (域, Agent 自报的机器 ID) 认领。
+//! 机器名只作显示名。查看端按数字 ID 连接；为兼容旧链接，也接受“域 + 机器 ID”。
 
 use super::auth::Identity;
 use super::util;
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch, Notify};
 
 const CTRL_QUEUE: usize = 32;
 
+#[derive(Default)]
 pub struct AgentInfo {
-    pub id: String,
+    pub id: String,   // 服务端分配的 9 位数字 ID（接入前为空）
+    pub host: String, // Agent 自报的机器 ID（旧版协议的 id 参数，默认主机名）
+    pub uid: String,  // Agent 本机生成的设备密钥，只用于认领数字 ID，不保存明文、不对外输出
+    pub hint: String, // Agent 记住的上次分配的数字 ID：服务端数据丢失时尽量沿用
     pub name: String,
     pub os: String,
     pub arch: String,
@@ -33,12 +44,15 @@ pub struct AgentInfo {
 impl AgentInfo {
     pub fn from_query(q: &HashMap<String, String>) -> Option<Self> {
         let g = |k: &str| q.get(k).cloned().unwrap_or_default();
-        let id = g("id");
-        if id.is_empty() {
+        let host = g("id");
+        if host.is_empty() {
             return None;
         }
         Some(AgentInfo {
-            id,
+            id: String::new(),
+            host: host.chars().take(128).collect(),
+            uid: g("uid").chars().take(128).collect(),
+            hint: g("num"),
             name: g("name"),
             os: g("os"),
             arch: g("arch"),
@@ -55,7 +69,8 @@ impl AgentInfo {
 /// 设备列表接口的 JSON 形状（字段名与 Go 版一致）。
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct DeviceView {
-    pub id: String,
+    pub id: String,   // 9 位数字设备 ID
+    pub host: String, // Agent 自报的机器 ID（旧版设备 ID，通常为主机名）
     pub domain: String, // 所属域；空表示用全局令牌接入（仅系统管理员可见）
     pub name: String,
     pub os: String,
@@ -135,6 +150,7 @@ fn sanitize_stats(v: &serde_json::Value) -> serde_json::Value {
 
 struct Device {
     info: AgentInfo,
+    key: String, // SHA-256(uid) 十六进制；旧版 Agent 为空
     domain: String,
     online: bool,
     last_seen: SystemTime,
@@ -143,15 +159,74 @@ struct Device {
     viewers: HashMap<u64, ViewerHandle>,
 }
 
+/// devices.json 中的一条设备记录。
+#[derive(Serialize, Deserialize, Default)]
+struct DeviceRecord {
+    id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    key: String,
+    #[serde(default)]
+    host: String,
+    #[serde(default)]
+    domain: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    os: String,
+    #[serde(default)]
+    arch: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    os_version: String,
+    #[serde(default)]
+    desktop: bool,
+    #[serde(default)]
+    shell: bool,
+    #[serde(default)]
+    addr: String,
+    #[serde(default)]
+    last_seen: u64, // Unix 秒
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct DevicesFile {
+    version: u32,
+    devices: Vec<DeviceRecord>,
+}
+
 pub struct Hub {
+    /// 数字设备 ID → 设备
     devices: Mutex<HashMap<String, Device>>,
     seq: AtomicU64,
     turn_port: u16,
+    path: Option<PathBuf>,
 }
 
-/// 设备在 Hub 中的键：不同域可以有同名设备 ID，互不冲突。
-pub fn device_key(domain: &str, id: &str) -> String {
-    format!("{domain}/{id}")
+/// 是否为合法的 9 位数字设备 ID（首位非 0）。
+pub fn is_device_id(s: &str) -> bool {
+    s.len() == 9 && s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0')
+}
+
+/// 用户输入的设备 ID：去掉空格与短横（界面上显示为 123 456 789）。
+pub fn normalize_id(s: &str) -> String {
+    let t: String = s.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+    if t.len() <= 11 && is_device_id(&t) {
+        t
+    } else {
+        s.to_string()
+    }
+}
+
+fn uid_key(uid: &str) -> String {
+    if uid.is_empty() {
+        return String::new();
+    }
+    Sha256::digest(uid.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unix_secs(t: SystemTime) -> u64 {
+    t.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn json(v: serde_json::Value) -> Message {
@@ -159,12 +234,139 @@ fn json(v: serde_json::Value) -> Message {
 }
 
 impl Hub {
-    pub fn new(turn_port: u16) -> Self {
-        Hub {
-            devices: Mutex::default(),
+    /// path 为设备登记文件（devices.json）；None 表示只在内存中（测试用）。
+    /// 已登记的设备在启动时以离线状态载入，重启后仍出现在列表中、数字 ID 不变。
+    pub fn open(turn_port: u16, path: Option<PathBuf>) -> Result<Self, String> {
+        let mut devices = HashMap::new();
+        if let Some(p) = &path {
+            match std::fs::read(p) {
+                Ok(b) => {
+                    let f: DevicesFile = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
+                    for r in f.devices.into_iter().filter(|r| is_device_id(&r.id)) {
+                        let seen = UNIX_EPOCH + Duration::from_secs(r.last_seen);
+                        devices.insert(
+                            r.id.clone(),
+                            Device {
+                                info: AgentInfo {
+                                    id: r.id,
+                                    host: r.host,
+                                    uid: String::new(),
+                                    hint: String::new(),
+                                    name: r.name,
+                                    os: r.os,
+                                    arch: r.arch,
+                                    version: r.version,
+                                    os_version: r.os_version,
+                                    desktop: r.desktop,
+                                    shell: r.shell,
+                                    addr: r.addr,
+                                },
+                                key: r.key,
+                                domain: r.domain,
+                                online: false,
+                                last_seen: seen,
+                                online_since: seen,
+                                conn: None,
+                                viewers: HashMap::new(),
+                            },
+                        );
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(Hub {
+            devices: Mutex::new(devices),
             seq: AtomicU64::new(1),
             turn_port,
+            path,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn new(turn_port: u16) -> Self {
+        Self::open(turn_port, None).unwrap()
+    }
+
+    /// 保存设备登记表（调用方持有 devices 锁；文件很小、只在上下线/移除时写）。
+    fn save(&self, ds: &HashMap<String, Device>) {
+        let Some(path) = &self.path else { return };
+        let mut list: Vec<DeviceRecord> = ds
+            .values()
+            .map(|d| DeviceRecord {
+                id: d.info.id.clone(),
+                key: d.key.clone(),
+                host: d.info.host.clone(),
+                domain: d.domain.clone(),
+                name: d.info.name.clone(),
+                os: d.info.os.clone(),
+                arch: d.info.arch.clone(),
+                version: d.info.version.clone(),
+                os_version: d.info.os_version.clone(),
+                desktop: d.info.desktop,
+                shell: d.info.shell,
+                addr: d.info.addr.clone(),
+                last_seen: unix_secs(d.last_seen),
+            })
+            .collect();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        let res = serde_json::to_vec_pretty(&DevicesFile { version: 1, devices: list })
+            .map_err(std::io::Error::other)
+            .and_then(|b| util::write_private(path, &b));
+        if let Err(e) = res {
+            eprintln!("保存设备数据 {} 失败：{e}", path.display());
         }
+    }
+
+    /// 为接入的 Agent 找到（或分配）数字 ID：
+    /// 1. 新版 Agent 按设备密钥认领；
+    /// 2. 同域内同机器 ID、尚未绑定密钥的记录（旧版 Agent 或升级前登记的设备）→ 沿用并绑定密钥；
+    /// 3. 否则新分配：优先沿用 Agent 记住的 ID（服务端数据丢失时不变号），被占用则随机。
+    fn assign(ds: &HashMap<String, Device>, domain: &str, info: &AgentInfo, key: &str) -> String {
+        if !key.is_empty() {
+            if let Some((id, _)) = ds.iter().find(|(_, d)| d.key == key) {
+                return id.clone();
+            }
+        }
+        if let Some((id, _)) = ds
+            .iter()
+            .find(|(_, d)| d.key.is_empty() && d.domain == domain && d.info.host == info.host)
+        {
+            return id.clone();
+        }
+        if is_device_id(&info.hint) && !ds.contains_key(&info.hint) {
+            return info.hint.clone();
+        }
+        loop {
+            let mut b = [0u8; 4];
+            getrandom::getrandom(&mut b).expect("系统随机数不可用");
+            let id = (100_000_000 + u32::from_le_bytes(b) % 900_000_000).to_string();
+            if !ds.contains_key(&id) {
+                return id;
+            }
+        }
+    }
+
+    /// 查看端/管理操作给出的设备 → 数字 ID：先按数字 ID（须有权限看到该设备所在域），
+    /// 再兼容旧写法：在 domain 域内按 Agent 自报的机器 ID 查找。找不到或无权限都返回 None。
+    pub fn resolve(&self, who: &Identity, domain: &str, id: &str) -> Option<String> {
+        let ds = self.devices.lock().unwrap();
+        let n = normalize_id(id);
+        if let Some(d) = ds.get(&n) {
+            return who.can_see(&d.domain).then_some(n);
+        }
+        if !who.can_see(domain) {
+            return None;
+        }
+        ds.iter()
+            .find(|(_, d)| d.domain == domain && d.info.host == id)
+            .map(|(k, _)| k.clone())
+    }
+
+    /// 设备所在域（管理接口做权限判断用）。
+    pub fn domain_of(&self, id: &str) -> Option<String> {
+        self.devices.lock().unwrap().get(id).map(|d| d.domain.clone())
     }
 
     fn next_id(&self) -> u64 {
@@ -179,6 +381,7 @@ impl Hub {
             .filter(|d| who.can_see(&d.domain))
             .map(|d| DeviceView {
                 id: d.info.id.clone(),
+                host: d.info.host.clone(),
                 domain: d.domain.clone(),
                 name: d.info.name.clone(),
                 os: d.info.os.clone(),
@@ -238,15 +441,15 @@ impl Hub {
         out
     }
 
-    /// 从列表中移除一台离线设备（设备再次上线会重新出现）。
-    pub fn remove(&self, domain: &str, id: &str) -> Result<(), &'static str> {
+    /// 从列表中移除一台离线设备（设备再次上线会重新出现，并尽量沿用原数字 ID）。
+    pub fn remove(&self, id: &str) -> Result<(), &'static str> {
         let mut ds = self.devices.lock().unwrap();
-        let key = device_key(domain, id);
-        match ds.get(&key) {
+        match ds.get(id) {
             None => Err("设备不存在"),
             Some(d) if d.online => Err("设备在线，不能移除；请先在设备上卸载客户端"),
             Some(_) => {
-                ds.remove(&key);
+                ds.remove(id);
+                self.save(&ds);
                 Ok(())
             }
         }
@@ -254,7 +457,8 @@ impl Hub {
 
     /// 域被删除：断开该域所有设备与查看者并移出列表。
     pub fn drop_domain(&self, domain: &str) {
-        self.devices.lock().unwrap().retain(|_, d| {
+        let mut ds = self.devices.lock().unwrap();
+        ds.retain(|_, d| {
             if d.domain != domain {
                 return true;
             }
@@ -266,30 +470,24 @@ impl Hub {
             }
             false
         });
+        self.save(&ds);
     }
 
-    pub async fn handle_agent(self: &Hub, sock: WebSocket, domain: String, info: AgentInfo) {
-        let id = device_key(&domain, &info.id);
-        let label = format!("{domain}/{}", info.id);
+    pub async fn handle_agent(self: &Hub, sock: WebSocket, domain: String, mut info: AgentInfo) {
         let gen = self.next_id();
         let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
         let kick = Arc::new(Notify::new());
+        let key = uid_key(&info.uid);
+        info.uid.clear();
 
-        {
+        let id = {
             let mut ds = self.devices.lock().unwrap();
+            let id = Self::assign(&ds, &domain, &info, &key);
+            info.id = id.clone();
             let d = ds.entry(id.clone()).or_insert_with(|| Device {
                 domain: domain.clone(),
-                info: AgentInfo {
-                    id: String::new(),
-                    name: String::new(),
-                    os: String::new(),
-                    arch: String::new(),
-                    version: String::new(),
-                    os_version: String::new(),
-                    desktop: true,
-                    shell: false,
-                    addr: String::new(),
-                },
+                key: String::new(),
+                info: AgentInfo::default(),
                 online: false,
                 last_seen: SystemTime::now(),
                 online_since: SystemTime::now(),
@@ -297,7 +495,18 @@ impl Hub {
                 viewers: HashMap::new(),
             });
             if let Some(old) = d.conn.take() {
-                old.kick.notify_one(); // 同 ID 重连，踢掉旧连接
+                old.kick.notify_one(); // 同一设备重连，踢掉旧连接
+            }
+            if d.domain != domain {
+                // 设备换了域（用另一个域的注册令牌重新安装）：断开原域的查看者
+                for v in d.viewers.values() {
+                    v.kick.notify_one();
+                }
+                d.viewers.clear();
+                d.domain = domain.clone();
+            }
+            if !key.is_empty() {
+                d.key = key;
             }
             d.info = info;
             d.online = true;
@@ -308,7 +517,7 @@ impl Hub {
                 tx: tx.clone(),
                 kick: kick.clone(),
             });
-            println!("agent online: {label} ({}, {})", d.info.name, d.info.os);
+            println!("agent online: {domain}/{id} ({}, {}, {})", d.info.name, d.info.host, d.info.os);
             // Agent 重连后通知查看者重新协商（WebRTC 或 JPEG）
             for (vid, v) in &d.viewers {
                 let _ = v
@@ -317,10 +526,13 @@ impl Hub {
                 let _ = v.ctrl.try_send(json(serde_json::json!({"type": "session_info", "agent_ip": d.info.addr, "viewer_ip": v.ip})));
                 let _ = tx.send(v.join_msg(*vid)); // 新连接上的 Agent 重新登记当前控制端
             }
-        }
-        // 告诉 Agent 用哪个端口做 STUN（获取自己的公网映射地址）
+            self.save(&ds);
+            id
+        };
+        let label = format!("{domain}/{id}");
+        // 告诉 Agent 用哪个端口做 STUN（获取自己的公网映射地址），以及分配给它的数字设备 ID
         let _ = tx.send(json(
-            serde_json::json!({"type": "hello", "stun_port": self.turn_port}),
+            serde_json::json!({"type": "hello", "stun_port": self.turn_port, "device_id": id}),
         ));
 
         let (mut sink, mut stream) = sock.split();
@@ -367,6 +579,7 @@ impl Hub {
                 if d.conn.as_ref().is_some_and(|c| c.gen == gen) {
                     d.conn = None;
                     d.online = false;
+                    self.save(&ds);
                 }
             }
         }
@@ -375,8 +588,8 @@ impl Hub {
         println!("agent offline: {label}");
     }
 
-    pub async fn handle_viewer(self: &Hub, sock: WebSocket, domain: String, id: String, user: String, ip: String) {
-        let id = device_key(&domain, &id);
+    /// id 为数字设备 ID（已由 resolve 做过权限检查）；空串表示设备不存在或无权限，回 device offline。
+    pub async fn handle_viewer(self: &Hub, sock: WebSocket, id: String, user: String, ip: String) {
         let vid = self.next_id();
         let kick = Arc::new(Notify::new());
         let (frames_tx, mut frames_rx) = watch::channel(None);

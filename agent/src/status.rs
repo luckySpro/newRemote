@@ -112,10 +112,11 @@ fn render_text(v: &serde_json::Value) -> String {
     let i = &v["info"];
     let mut o = String::new();
     let online = v["online"].as_bool().unwrap_or(false);
+    let id = v["id"].as_str().unwrap_or("");
     o += &format!(
-        "设备：{}（ID {}）\n",
-        v["name"].as_str().unwrap_or(""),
-        v["id"].as_str().unwrap_or("")
+        "设备 ID：{}\n设备名：{}\n",
+        if id.is_empty() { "未分配（尚未连上服务器）".to_string() } else { crate::agent::fmt_id(id) },
+        v["name"].as_str().unwrap_or("")
     );
     o += &format!(
         "服务器：{} · {}\n",

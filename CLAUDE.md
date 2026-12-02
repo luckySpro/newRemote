@@ -49,8 +49,9 @@ docs/rust-server/  服务端 Rust 化的计划、决策、进度
 
 ## 消息协议（经服务端 WebSocket 转发，服务端不解析业务内容）
 
-- Agent 连接：`/ws/agent?token&id&name&os&arch&desktop=0|1&shell=1&ver&osver`；服务端回 `hello{stun_port}`。token 为全局 `-agent-token`（不属于任何域）或域设备注册令牌 `d.<域>.<密钥>`（归入该域）
-- 查看端连接：`/ws/view?id&domain`；域成员的 domain 由服务端按会话强制为本域，系统管理员可指定任意域
+- Agent 连接：`/ws/agent?token&id&name&os&arch&desktop=0|1&shell=1&ver&osver&uid&num`；服务端回 `hello{stun_port,device_id}`。token 为全局 `-agent-token`（不属于任何域）或域设备注册令牌 `d.<域>.<密钥>`（归入该域）
+- 设备 ID：服务端首次接入时分配 **9 位数字 ID**（全局唯一，持久化在 `-data` 同目录的 `devices.json`，重启/改名不变）。`id` 参数现为机器 ID（默认主机名，只作兼容与显示）；`uid` 是 Agent 本机随机生成的设备密钥（存于 `RDESK_STATE` 或系统配置目录的 `device.json`，服务端只存其 SHA-256），用来认领数字 ID；`num` 是 Agent 记住的上次 ID，服务端数据丢失时尽量沿用。旧版 Agent 无 uid，按（域, 机器 ID）认领
+- 查看端连接：`/ws/view?id&domain`；id 为数字设备 ID（可带空格），按设备所在域做权限检查（无权限与不存在同样回 `device offline`）；兼容旧写法“域 + 机器 ID”，域成员的 domain 由服务端强制为本域
 - 查看端 → Agent：`webrtc_offer{sid,offer}`、`start`（JPEG 兜底）、`mouse_move{x,y 归一化}`、`mouse_down/up{button}`、`wheel{dx,dy}`、`key_down/up{key}`、`shell_open/input/resize/close{sid}`
 - Agent → 查看端：`webrtc_answer|webrtc_error{sid}`、`shell_data{sid,data(base64)}`、`shell_exit`；二进制帧 = JPEG
 - 服务端 → 查看端：`agent_reconnected`、`session_info{agent_ip,viewer_ip}`；最后一个查看者离开 → 向 Agent 发 `stop`

@@ -18,9 +18,9 @@ else
   "$T/rdesk-server" $ARGS > "$T/server.log" 2>&1 & S=$!
 fi
 sleep 1
-RDESK_TEST_PATTERN=1 "$R/agent/target/debug/rdesk-agent" run --server $( [ $SCHEME = https ] && echo wss || echo ws )://127.0.0.1:$P --token t --id test1 --name 测试机 --status-port $STATUS_PORT > "$T/agent.log" 2>&1 & A=$!
+RDESK_TEST_PATTERN=1 RDESK_STATE="$T/agent-state.json" "$R/agent/target/debug/rdesk-agent" run --server $( [ $SCHEME = https ] && echo wss || echo ws )://127.0.0.1:$P --token t --id test1 --name 测试机 --status-port $STATUS_PORT > "$T/agent.log" 2>&1 & A=$!
 sleep 2
-E2E_SERVER=${1:-rust} STATUS_PORT=$STATUS_PORT AGENT_BIN="$R/agent/target/debug/rdesk-agent" node "$R/scripts/e2e/e2e.js" $SCHEME://127.0.0.1:$P; rc=$?
+E2E_TMP="$T" E2E_SERVER=${1:-rust} STATUS_PORT=$STATUS_PORT AGENT_BIN="$R/agent/target/debug/rdesk-agent" node "$R/scripts/e2e/e2e.js" $SCHEME://127.0.0.1:$P; rc=$?
 kill $S $A 2>/dev/null
 [ $rc -ne 0 ] && echo "日志：$T"
 exit $rc

@@ -11,6 +11,10 @@ struct Env {
 }
 
 async fn env(allow_register: bool) -> Env {
+    env_with(allow_register, hub::Hub::new(0)).await
+}
+
+async fn env_with(allow_register: bool, hub: hub::Hub) -> Env {
     let args: Vec<String> = [
         "-agent-token",
         "global-token",
@@ -34,7 +38,7 @@ async fn env(allow_register: bool) -> Env {
             store,
             allow_register,
         ),
-        hub: hub::Hub::new(0),
+        hub,
         turn: None,
         cfg,
     });
@@ -116,6 +120,26 @@ async fn dial_agent(addr: SocketAddr, token: &str, id: &str) -> (u16, Option<Age
         Err(tokio_tungstenite::tungstenite::Error::Http(r)) => (r.status().as_u16(), None),
         Err(e) => panic!("{e}"),
     }
+}
+
+/// 新版 Agent：带设备密钥 uid（与可选的上次数字 ID），读取 hello 拿到分配的数字 ID。
+async fn dial_agent_uid(addr: SocketAddr, token: &str, host: &str, uid: &str, num: &str) -> (String, AgentWs) {
+    use futures_util::StreamExt;
+    let url = format!("ws://{addr}/ws/agent?token={token}&id={host}&name={host}&os=linux&desktop=0&shell=1&uid={uid}&num={num}");
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let m = ws.next().await.unwrap().unwrap();
+    let v: serde_json::Value = serde_json::from_str(m.to_text().unwrap()).unwrap();
+    assert_eq!(v["type"], "hello", "{v}");
+    (v["device_id"].as_str().unwrap().to_string(), ws)
+}
+
+/// 带 Cookie 打开查看端 WebSocket，返回第一条消息（session_info 或 error）。
+async fn view_first(a: SocketAddr, c: &Client, q: &str) -> String {
+    use futures_util::StreamExt;
+    let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(format!("ws://{a}/ws/view?{q}")).unwrap();
+    req.headers_mut().insert("Cookie", c.cookie.clone().unwrap().parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    ws.next().await.unwrap().unwrap().to_text().unwrap().to_string()
 }
 
 async fn wait_devices(c: &mut Client, addr: SocketAddr, n: usize) -> Vec<serde_json::Value> {
@@ -507,4 +531,79 @@ async fn http_device_management() {
         sys.get(a, "/api/server").await.1["agent_token"],
         "global-token"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn numeric_device_ids() {
+    let dir = std::env::temp_dir().join(format!("rdesk-devtest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("devices.json");
+    let e = env_with(true, hub::Hub::open(0, Some(path.clone())).unwrap()).await;
+    let a = e.addr;
+    let mut sys = Client::default();
+    sys.post(a, "/api/login", serde_json::json!({"username": "admin", "password": "adminpass"})).await;
+
+    // 旧版 Agent（无 uid）：也分配 9 位数字 ID，机器 ID 保留在 host
+    let (_, old) = dial_agent(a, "global-token", "pc1").await;
+    let devs = wait_devices(&mut sys, a, 1).await;
+    let n1 = devs[0]["id"].as_str().unwrap().to_string();
+    assert!(hub::is_device_id(&n1), "{devs:?}");
+    assert_eq!(devs[0]["host"], "pc1");
+    drop(old);
+    // 升级为新版 Agent（带 uid）：认领原记录，ID 不变
+    let (n, ws) = dial_agent_uid(a, "global-token", "pc1", "uid-aaaaaaaaaaaaaaaa", "").await;
+    assert_eq!(n, n1, "旧设备升级后沿用数字 ID");
+    drop(ws);
+    // 改主机名：按 uid 认领，ID 不变，显示名更新
+    let (n, ws1) = dial_agent_uid(a, "global-token", "pc1-renamed", "uid-aaaaaaaaaaaaaaaa", "").await;
+    assert_eq!(n, n1, "改名后 ID 不变");
+    // 另一台同名机器（不同 uid）→ 新 ID
+    let (n2, _ws2) = dial_agent_uid(a, "global-token", "pc1-renamed", "uid-bbbbbbbbbbbbbbbb", "").await;
+    assert_ne!(n2, n1);
+    let devs = wait_devices(&mut sys, a, 2).await;
+    assert!(devs.iter().any(|d| d["id"] == n1.as_str() && d["name"] == "pc1-renamed"), "{devs:?}");
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("uid-aaaa"), "设备密钥不应明文保存");
+
+    // 按数字 ID 连接：系统管理员不必指定域；输入带空格也可以
+    let spaced = format!("{} {} {}", &n1[..3], &n1[3..6], &n1[6..]);
+    assert!(view_first(a, &sys, &format!("id={}", spaced.replace(' ', "%20"))).await.contains("session_info"));
+    // 域隔离：其他域的用户拿到数字 ID 也连不上（与不存在的设备返回相同错误）
+    let mut cb = Client::default();
+    cb.post(a, "/api/register", serde_json::json!({"domain": "beta", "username": "bob", "password": "password1"})).await;
+    assert!(view_first(a, &cb, &format!("id={n1}")).await.contains("device offline"));
+    assert_eq!(cb.post(a, "/api/devices/remove", serde_json::json!({"id": n1})).await.0, 400);
+    // 域设备按数字 ID 连接
+    let tok = e.app.auth.domains.enroll_token("beta", "bob").unwrap();
+    let (n3, _ws3) = dial_agent_uid(a, &tok, "beta-pc", "uid-cccccccccccccccc", "").await;
+    assert!(view_first(a, &cb, &format!("id={n3}")).await.contains("session_info"));
+    drop(ws1);
+
+    // 重启服务端：设备以离线状态保留，ID 不变
+    drop(_ws2);
+    drop(_ws3);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let e2 = env_with(true, hub::Hub::open(0, Some(path.clone())).unwrap()).await;
+    let mut sys2 = Client::default();
+    sys2.post(e2.addr, "/api/login", serde_json::json!({"username": "admin", "password": "adminpass"})).await;
+    let devs = wait_devices(&mut sys2, e2.addr, 3).await;
+    assert!(devs.iter().all(|d| d["online"] == false), "{devs:?}");
+    let (n, _w) = dial_agent_uid(e2.addr, "global-token", "pc1-renamed", "uid-aaaaaaaaaaaaaaaa", "").await;
+    assert_eq!(n, n1, "重启后 ID 不变");
+    // 服务端数据丢失：沿用 Agent 记住的 ID
+    let e3 = env(true).await;
+    let (n, _w3) = dial_agent_uid(e3.addr, "global-token", "pc1-renamed", "uid-aaaaaaaaaaaaaaaa", &n1).await;
+    assert_eq!(n, n1, "服务端数据丢失后沿用 Agent 记住的 ID");
+    let (n, _w4) = dial_agent_uid(e3.addr, "global-token", "pc-x", "uid-dddddddddddddddd", &n1).await;
+    assert_ne!(n, n1, "已被占用的 ID 不能冒领");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn device_id_format() {
+    assert!(hub::is_device_id("123456789"));
+    assert!(!hub::is_device_id("012345678"));
+    assert!(!hub::is_device_id("12345678"));
+    assert_eq!(hub::normalize_id("123 456 789"), "123456789");
+    assert_eq!(hub::normalize_id("123-456-789"), "123456789");
+    assert_eq!(hub::normalize_id("pc 1"), "pc 1");
 }

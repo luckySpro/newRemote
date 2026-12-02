@@ -29,6 +29,20 @@ const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} 
   }
   const devs = await (await page.request.get(base + '/api/devices')).json();
   check('设备列表', devs.length === 1 && devs[0].online && devs[0].desktop && devs[0].shell, JSON.stringify(devs[0]));
+  const rust = process.env.E2E_SERVER !== 'go';
+  const devId = devs[0].id;
+  if (rust) {
+    check('数字设备 ID', /^[1-9]\d{8}$/.test(devId) && devs[0].host === 'test1', devId);
+    // 快速连接：输入带空格的数字 ID 打开终端，再关闭
+    await page.fill('#qcId', `${devId.slice(0, 3)} ${devId.slice(3, 6)} ${devId.slice(6)}`);
+    await page.click('#qcShell');
+    try {
+      await page.waitForSelector('.xterm-helper-textarea', { timeout: 8000 });
+      check('按设备 ID 快速连接', (await page.textContent('#title')).includes('测试机'));
+    } catch (e) { check('按设备 ID 快速连接', false, String(e).split('\n')[0]); }
+    await page.click('#close');
+    await waitFor(async () => (await (await page.request.get(base + '/api/devices')).json())[0].viewers === 0);
+  }
   // WebRTC 桌面
   await page.click('button[data-k="desktop"]');
   try {
@@ -47,9 +61,10 @@ const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} 
       check('状态面板 IP', /被控端 IP127\.0\.0\.1/.test(txt) && /控制端 IP127\.0\.0\.1/.test(txt));
       await waitFor(async () => { const l = await (await page.request.get(base + '/api/sessions')).json(); return l.length === 1 && l[0].stats && l[0].stats.mode === 'webrtc'; });
       const ss = await (await page.request.get(base + '/api/sessions')).json();
-      check('活动会话接口', ss[0].device_id === 'test1' && ss[0].user === 'admin' && ss[0].viewer_ip === '127.0.0.1' && ss[0].stats.fps > 0, JSON.stringify(ss[0]).slice(0, 200));
+      check('活动会话接口', ss[0].device_id === devId && ss[0].user === 'admin' && ss[0].viewer_ip === '127.0.0.1' && ss[0].stats.fps > 0, JSON.stringify(ss[0]).slice(0, 200));
     }
     const st = await (await page.request.get(`http://127.0.0.1:${process.env.STATUS_PORT || 47811}/status.json`)).json();
+    if (rust) check('本机状态页显示设备 ID', st.id === devId && st.host === 'test1', `${st.id} ${st.host}`);
     check('Agent 本机状态页', st.online && st.streams.length === 1 && st.streams[0].agent.fps > 0 && st.info.capture === '测试图案' && (process.env.E2E_SERVER === 'go' || st.viewers.length === 1),
       `viewers=${st.viewers.length} fps=${st.streams[0] && st.streams[0].agent.fps}`);
     if (process.env.SHOTS) {
@@ -102,13 +117,16 @@ const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} 
     check('设备注册令牌', /^d\.acme\./.test(info.enroll_token || ''));
     const { spawn } = require('child_process');
     const agent = spawn(process.env.AGENT_BIN, ['run', '--server', base.replace(/^http/, 'ws'), '--token', info.enroll_token, '--id', 'pc-acme', '--name', '域设备'],
-      { env: { ...process.env, RDESK_TEST_PATTERN: '1' }, stdio: ['ignore', require('fs').openSync('/tmp/e2e-domain-agent.log', 'w'), 'inherit'] });
+      { env: { ...process.env, RDESK_TEST_PATTERN: '1', RDESK_STATE: (process.env.E2E_TMP || '/tmp') + '/domain-agent-state.json' }, stdio: ['ignore', require('fs').openSync('/tmp/e2e-domain-agent.log', 'w'), 'inherit'] });
     try {
       await waitFor(async () => { const d = await (await dp.request.get(base + '/api/devices')).json(); return d.length === 1 && d[0].online; });
       const devs = await (await dp.request.get(base + '/api/devices')).json();
-      check('域内只见本域设备', devs.length === 1 && devs[0].id === 'pc-acme' && devs[0].domain === 'acme', JSON.stringify(devs));
+      check('域内只见本域设备', devs.length === 1 && devs[0].host === 'pc-acme' && /^\d{9}$/.test(devs[0].id) && devs[0].domain === 'acme', JSON.stringify(devs));
       const all = await (await page.request.get(base + '/api/devices')).json();
       check('系统管理员看到全部设备', all.length === 2, all.map(d => d.domain + '/' + d.id).join(','));
+      // 域隔离：域用户按数字 ID 连接全局设备（不属于本域）→ 设备离线
+      const iso = await dp.evaluate(id => new Promise(res => { const w = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/view?id=${id}`); w.onmessage = e => { res(e.data); w.close(); }; w.onerror = () => res('error'); }), devId);
+      check('数字 ID 域隔离', iso.includes('device offline'), iso);
       await dp.reload();
       await dp.click('button[data-k="shell"]');
       await dp.waitForSelector('.xterm-helper-textarea');

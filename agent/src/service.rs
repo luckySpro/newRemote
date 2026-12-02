@@ -36,6 +36,41 @@ fn is_root() -> bool {
     Command::new("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0").unwrap_or(false)
 }
 
+/// 本机设备身份文件（设备密钥 + 各服务器分配的数字 ID）。可用环境变量 RDESK_STATE 指定。
+/// 显式指定了 --id 时按机器 ID 分文件，便于同一台机器跑多个测试实例。
+pub fn state_path(instance: Option<&str>) -> PathBuf {
+    if let Some(p) = std::env::var_os("RDESK_STATE").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    let file = match instance {
+        Some(id) => {
+            let safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(64).collect();
+            format!("device-{safe}.json")
+        }
+        None => "device.json".to_string(),
+    };
+    #[cfg(target_os = "linux")]
+    {
+        // root 运行的系统服务可能没有 HOME
+        if is_root() {
+            return PathBuf::from("/var/lib/rdesk-agent").join(file);
+        }
+        let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"));
+        return base.join("rdesk").join(file);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return home().join("Library/Application Support/rdesk").join(file);
+    }
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(home);
+        return base.join("rdesk").join(file);
+    }
+    #[allow(unreachable_code)]
+    home().join(".rdesk").join(file)
+}
+
 /// 安装目录与程序路径
 fn install_path() -> PathBuf {
     #[cfg(target_os = "linux")]

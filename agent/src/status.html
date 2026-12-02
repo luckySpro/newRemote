@@ -13,6 +13,7 @@
   h1 { font-size: 20px; margin: 0 0 4px; }
   .sub { color: var(--sub); margin: 0 0 18px; font-size: 13px; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 14px; overflow: hidden; }
+  .did { font: 600 20px/1.2 Menlo, Consolas, monospace; letter-spacing: 1px; }
   .card h2 { font-size: 14px; margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
   dl { margin: 0; padding: 10px 16px; display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 7px 10px; border-bottom: 1px solid var(--line); }
   dl:last-child { border-bottom: 0; }
@@ -44,9 +45,12 @@ const kb = k => !nOk(k) ? na() : k >= 1000 ? (k / 1000).toFixed(1) + ' Mbps' : M
 const dur = s => s == null ? '' : s < 60 ? s + ' 秒' : s < 3600 ? Math.floor(s / 60) + ' 分' : Math.floor(s / 3600) + ' 小时 ' + Math.floor(s % 3600 / 60) + ' 分';
 const row = (k, v, tip) => `<dt${tip ? ` title="${esc(tip)}"` : ''}>${k}</dt><dd>${v}</dd>`;
 
+const fmtId = id => /^\d{9}$/.test(id) ? `${id.slice(0, 3)} ${id.slice(3, 6)} ${id.slice(6)}` : id;
 function render(d) {
   const i = d.info || {};
-  let h = `<div class="card"><h2><span class="dot ${d.online ? 'on' : ''}"></span>${esc(d.name)}（ID ${esc(d.id)}）</h2><dl>
+  let h = `<div class="card"><h2><span class="dot ${d.online ? 'on' : ''}"></span>${esc(d.name)}</h2><dl>
+    ${row('设备 ID', d.id ? `<b class="did">${esc(fmtId(d.id))}</b>` : '<span class="na">未分配（尚未连上服务器）</span>', '其他设备输入此 ID 即可远程连接本机')}
+    ${row('机器名', esc(d.host || '—'))}
     ${row('服务器', esc(d.server) + (d.online ? `（已连接 ${dur(d.online_secs)}）` : `<span class="err">（未连接${d.last_error ? '：' + esc(d.last_error) : ''}）</span>`))}
     ${row('客户端版本', 'v' + esc(i.version))}
     ${row('客户端系统', esc(i.os_version) + ' · ' + esc(i.arch))}

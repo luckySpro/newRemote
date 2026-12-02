@@ -278,8 +278,8 @@
       <div class="top" style="grid-template-columns:minmax(0,1fr)">
         <div class="card quick">
           <h2>快速连接</h2>
-          <p>输入设备 ID 或名称，直接发起远程桌面或终端。</p>
-          <form class="row" id="qcForm"><input class="ipt" id="qcId" placeholder="设备 ID / 名称" autocomplete="off" autocapitalize="off" spellcheck="false" list="qcList"><datalist id="qcList"></datalist>
+          <p>输入对方设备上显示的 9 位设备 ID（或设备名称），直接发起远程桌面或终端。</p>
+          <form class="row" id="qcForm"><input class="ipt" id="qcId" placeholder="设备 ID，如 123 456 789" inputmode="numeric" autocomplete="off" autocapitalize="off" spellcheck="false" list="qcList"><datalist id="qcList"></datalist>
             <button class="btn pri" type="submit"><svg><use href="#i-monitor"/></svg><span class="lbl">远程桌面</span></button>
             <button class="btn" type="button" id="qcShell"><svg><use href="#i-term"/></svg><span class="lbl">终端</span></button></form>
           <div id="qcErr"></div>
@@ -364,6 +364,9 @@ const cv = $('#cv'), ctx = cv.getContext('2d'), vid = $('#vid');
 let ws = null, pc = null, sid = '', mode = '', frames = 0, fallbackTimer = null;
 let me = { role: 'system', domain: '' };
 let devices = [];
+// 数字设备 ID 显示为 123 456 789；输入时忽略空格与短横
+const fmtId = id => /^\d{9}$/.test(id || '') ? `${id.slice(0, 3)} ${id.slice(3, 6)} ${id.slice(6)}` : String(id ?? '');
+const normId = v => { const t = String(v || '').replace(/[\s-]/g, ''); return /^\d{9}$/.test(t) ? t : String(v || '').trim(); };
 const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ROLE = { owner: '所有者', admin: '管理员', member: '成员', system: '系统管理员' };
 const OS = { macos: 'macOS', windows: 'Windows', linux: 'Linux' };
@@ -406,7 +409,7 @@ function render() {
   $('#devCount').innerHTML = `<span>共 ${devices.length} 台</span><span style="color:var(--ok)">● ${on} 在线</span>`;
   if (page === 'overview') renderOverview();
   if (page === 'clients') renderClients();
-  $('#qcList').innerHTML = devices.filter(d => d.online).map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('');
+  $('#qcList').innerHTML = devices.filter(d => d.online).map(d => `<option value="${esc(fmtId(d.id))}">${esc(d.name)}</option>`).join('');
   // 系统管理员按域筛选
   if (me.role === 'system') {
     const doms = [...new Set(devices.map(d => d.domain || ''))].sort();
@@ -414,9 +417,9 @@ function render() {
     $('#fDom').innerHTML = '<option value="">全部域</option>' + doms.map(x => `<option value="${esc(x)}" ${x === cur ? 'selected' : ''}>${x ? esc(x) : '（未归属域）'}</option>`).join('');
     $('#fDom').hidden = doms.length < 2 && !doms[0];
   }
-  const q = filt.q.toLowerCase();
+  const q = filt.q.toLowerCase(), qd = q.replace(/[\s-]/g, '');
   let list = devices.filter(d =>
-    (!q || [d.name, d.id, d.os, OS[d.os], d.arch, d.domain].some(v => String(v || '').toLowerCase().includes(q))) &&
+    (!q || [d.name, d.host, d.os, OS[d.os], d.arch, d.domain].some(v => String(v || '').toLowerCase().includes(q)) || (/^\d+$/.test(qd) && d.id.includes(qd))) &&
     (filt.status !== 'online' || d.online) && (filt.status !== 'offline' || !d.online) &&
     (filt.status !== 'recent' || recent.includes(d.id)) &&
     (!filt.os || d.os === filt.os) && (!filt.dom || (d.domain || '') === filt.dom));
@@ -443,7 +446,7 @@ function render() {
     return `<div class="dev ${d.online ? '' : 'off'}" data-id="${esc(d.id)}" data-name="${esc(d.name)}" data-domain="${esc(d.domain)}">
       <div class="dev-h"><div class="osic ${esc(d.os)}">${icon(d.os === 'linux' ? 'term' : 'monitor')}<span class="dot ${d.online ? 'on' : ''}"></span></div>
         <div class="dev-t"><div class="nm" title="${esc(d.name || d.id)}">${esc(d.name || d.id)}</div>
-          <div class="id">ID ${esc(d.id)}<button class="copy" data-copy="${esc(d.id)}" title="复制 ID">${icon('copy')}</button></div></div></div>
+          <div class="id">ID ${esc(fmtId(d.id))}<button class="copy" data-copy="${esc(d.id)}" title="复制 ID">${icon('copy')}</button></div></div></div>
       <div class="tags">${tags}</div>
       ${meta}
       <div class="acts">${acts}</div>
@@ -551,7 +554,7 @@ function renderClients() {
   const rows = [...devices].sort((a, b) => (isOld(b.version) - isOld(a.version)) || (b.online - a.online));
   $('#cliTip').textContent = srv.version ? `服务端版本 v${srv.version}；低于该版本的客户端标记为“待升级”，在设备上重新执行安装命令即可升级。` : '';
   $('#cliTbl').innerHTML = `<tr><th>设备</th><th>系统</th><th>客户端版本</th><th>IP 地址</th><th>状态</th>${me.role === 'system' ? '<th>域</th>' : ''}</tr>` +
-    (rows.map(d => `<tr><td><b>${esc(d.name || d.id)}</b><div class="muted">${esc(d.id)}</div></td><td>${esc(OS[d.os] || d.os)} ${esc(d.arch)}</td>
+    (rows.map(d => `<tr><td><b>${esc(d.name || d.id)}</b><div class="muted">ID ${esc(fmtId(d.id))}</div></td><td>${esc(OS[d.os] || d.os)} ${esc(d.arch)}</td>
       <td>${d.version ? 'v' + esc(d.version) : '—'} ${isOld(d.version) ? '<span class="tag old">待升级</span>' : ''}</td><td>${esc(d.addr || '—')}</td>
       <td>${d.online ? '<span class="tag on">在线</span>' : `<span class="tag">离线</span> <span class="muted">${ago(d.last_seen)}</span>`}</td>
       ${me.role === 'system' ? `<td>${d.domain ? `<span class="tag dom">${esc(d.domain)}</span>` : '<span class="muted">全局</span>'}</td>` : ''}</tr>`).join('')
@@ -590,12 +593,13 @@ $('#fView').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.d
 $('#fOs').onchange = e => { filt.os = e.target.value; render(); };
 $('#fDom').onchange = e => { filt.dom = e.target.value; render(); };
 
-// 快速连接：按 ID 精确匹配，其次按名称
+// 快速连接：按数字设备 ID 精确匹配，其次按名称、机器 ID（主机名）
 function quick(kind) {
-  const v = $('#qcId').value.trim(), err = $('#qcErr');
+  const v = normId($('#qcId').value), err = $('#qcErr');
   err.textContent = '';
   if (!v) return err.textContent = '请输入设备 ID 或名称';
-  const d = devices.find(x => x.id === v) || devices.find(x => x.name === v) || devices.find(x => x.id.toLowerCase() === v.toLowerCase());
+  const lv = v.toLowerCase();
+  const d = devices.find(x => x.id === v) || devices.find(x => x.name === v) || devices.find(x => String(x.name || '').toLowerCase() === lv || String(x.host || '').toLowerCase() === lv);
   if (!d) return err.textContent = '找不到该设备，或你没有访问权限';
   if (!d.online) return err.textContent = `${d.name || d.id} 当前离线`;
   if (kind === 'desktop' && !d.desktop) return err.textContent = '该设备没有图形桌面，请使用终端';
