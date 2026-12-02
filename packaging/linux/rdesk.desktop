@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=rdesk
+Name[zh_CN]=rdesk 远程管理
+Comment=Remote desktop and terminal client
+Comment[zh_CN]=远程桌面与远程终端客户端
+Exec=rdesk-agent desktop
+Icon=rdesk
+Terminal=false
+Categories=Network;RemoteAccess;
+StartupNotify=false

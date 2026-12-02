@@ -2,7 +2,11 @@
 //!   GET /             状态网页（每秒刷新）
 //!   GET /status.json  JSON 数据（`rdesk-agent status` 读取）
 //!   POST /disconnect  断开所有远程控制（须带 X-Rdesk: 1 头，防止其它网站跨站提交）
-//! 只监听回环地址；除“断开所有控制”外只读；端口被占用时仅提示并跳过。
+//! 桌面模式（rdesk-agent desktop）另有：
+//!   GET /config.json  服务器设置（不含令牌本身）
+//!   POST /config      保存设置并重连（JSON，须带 X-Rdesk: 1）
+//!   POST /quit        退出程序（须带 X-Rdesk: 1）
+//! 只监听回环地址；端口被占用时仅提示并跳过。
 
 use crate::stats::Local;
 use std::sync::{Arc, Mutex};
@@ -16,9 +20,91 @@ const PAGE: &str = include_str!("status.html");
 pub enum Ctl {
     /// 断开所有控制端
     Kick,
+    /// 桌面版设置已修改，按新设置重连
+    Reload,
 }
 
-pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::UnboundedSender<Ctl>) {
+/// 读取一个 HTTP 请求（请求头 + 不超过 16 KB 的请求体）
+async fn read_request(s: &mut tokio::net::TcpStream) -> Option<(String, Vec<u8>)> {
+    let mut buf = Vec::with_capacity(2048);
+    let mut tmp = [0u8; 4096];
+    let deadline = std::time::Duration::from_secs(5);
+    loop {
+        let n = tokio::time::timeout(deadline, s.read(&mut tmp)).await.ok()?.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&buf[..end]).to_string();
+            let len: usize = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok())?
+                })
+                .unwrap_or(0);
+            if len > 16 * 1024 {
+                return None;
+            }
+            let mut body = buf[end + 4..].to_vec();
+            while body.len() < len {
+                let n = tokio::time::timeout(deadline, s.read(&mut tmp)).await.ok()?.ok()?;
+                if n == 0 {
+                    return None;
+                }
+                body.extend_from_slice(&tmp[..n]);
+            }
+            body.truncate(len);
+            return Some((head, body));
+        }
+        if buf.len() > 8192 {
+            return None;
+        }
+    }
+}
+
+/// GET /config.json：桌面版设置，不返回令牌本身
+fn config_json() -> serde_json::Value {
+    let s = crate::desktop::load();
+    serde_json::json!({
+        "configured": s.configured(),
+        "server": s.server,
+        "token_set": !s.token.is_empty(),
+        "name": s.name,
+        "access": if s.access.is_empty() { "auto" } else { s.access.as_str() },
+        "autostart": s.autostart,
+        "config_path": crate::desktop::settings_path().to_string_lossy(),
+        "log_path": crate::service::log_file().to_string_lossy(),
+    })
+}
+
+/// POST /config：校验并保存设置，返回错误文字
+fn save_config(body: &[u8]) -> Result<(), String> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| "请求格式错误".to_string())?;
+    let mut s = crate::desktop::load();
+    s.server = crate::desktop::normalize_server(v["server"].as_str().unwrap_or("")).map_err(|e| e.to_string())?;
+    let token = v["token"].as_str().unwrap_or("").trim();
+    if token.len() > 512 || token.chars().any(|c| c.is_control()) {
+        return Err("设备注册令牌格式不正确".into());
+    }
+    // 留空表示沿用已保存的令牌
+    if !token.is_empty() {
+        s.token = token.to_string();
+    }
+    if s.token.is_empty() {
+        return Err("请填写设备注册令牌".into());
+    }
+    s.name = crate::notify::clean(v["name"].as_str().unwrap_or("").trim(), 64);
+    let access = v["access"].as_str().unwrap_or("auto");
+    s.access = crate::notify::Access::parse(access).ok_or("被控策略只能是 auto、ask 或 deny")?.as_str().to_string();
+    s.autostart = v["autostart"].as_bool().unwrap_or(false);
+    crate::desktop::save(&s).map_err(|e| format!("{e:#}"))?;
+    crate::desktop::set_autostart(s.autostart).map_err(|e| format!("设置已保存，但开机自启设置失败：{e:#}"))?;
+    Ok(())
+}
+
+pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::UnboundedSender<Ctl>, desktop: bool, open: bool) {
     if port == 0 {
         return;
     }
@@ -31,6 +117,9 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
             }
         };
         println!("本机状态页：http://127.0.0.1:{port}/");
+        if open {
+            crate::desktop::open_url(&format!("http://127.0.0.1:{port}/"));
+        }
         loop {
             let Ok((mut s, _)) = l.accept().await else {
                 continue;
@@ -38,15 +127,9 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
             let local = local.clone();
             let ctl = ctl.clone();
             tokio::spawn(async move {
-                let mut buf = [0u8; 2048];
-                let n =
-                    match tokio::time::timeout(std::time::Duration::from_secs(5), s.read(&mut buf))
-                        .await
-                    {
-                        Ok(Ok(n)) => n,
-                        _ => return,
-                    };
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let Some((req, body)) = read_request(&mut s).await else {
+                    return;
+                };
                 let path = req.split_whitespace().nth(1).unwrap_or("/");
                 // 拒绝跨站读取：浏览器里的其它网站不能通过 DNS 重绑定读本机状态
                 let host_ok = req
@@ -57,23 +140,47 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
                     })
                     .map(|h| h.starts_with("127.0.0.1") || h.starts_with("localhost"))
                     .unwrap_or(true);
+                // 自定义头会触发 CORS 预检，其它网站的页面无法伪造带这个头的请求
+                let trusted = req.lines().any(|l| l.eq_ignore_ascii_case("x-rdesk: 1"));
+                let forbidden = || ("403 Forbidden", "text/plain; charset=utf-8", "forbidden".to_string());
+                let mut quit = false;
                 let (status, ctype, body) = if !host_ok {
-                    (
-                        "403 Forbidden",
-                        "text/plain; charset=utf-8",
-                        "forbidden".to_string(),
-                    )
+                    forbidden()
                 } else if req.starts_with("POST /disconnect ") {
-                    // 自定义头会触发 CORS 预检，其它网站的页面无法伪造这个请求
-                    if req.lines().any(|l| l.eq_ignore_ascii_case("x-rdesk: 1")) {
+                    if trusted {
                         let _ = ctl.send(Ctl::Kick);
                         ("200 OK", "application/json", "{\"ok\":true}".to_string())
                     } else {
-                        (
-                            "403 Forbidden",
-                            "text/plain; charset=utf-8",
-                            "forbidden".to_string(),
-                        )
+                        forbidden()
+                    }
+                } else if desktop && path.starts_with("/config.json") {
+                    ("200 OK", "application/json", config_json().to_string())
+                } else if desktop && req.starts_with("POST /config ") {
+                    if !trusted {
+                        forbidden()
+                    } else {
+                        let r = save_config(&body);
+                        if r.is_ok() {
+                            let _ = ctl.send(Ctl::Reload);
+                        }
+                        let v = match r {
+                            Ok(()) => serde_json::json!({"ok": true}),
+                            // 设置已保存、只有开机自启失败时同样重连
+                            Err(e) => {
+                                if e.starts_with("设置已保存") {
+                                    let _ = ctl.send(Ctl::Reload);
+                                }
+                                serde_json::json!({"ok": false, "error": e})
+                            }
+                        };
+                        ("200 OK", "application/json", v.to_string())
+                    }
+                } else if desktop && req.starts_with("POST /quit ") {
+                    if trusted {
+                        quit = true;
+                        ("200 OK", "application/json", "{\"ok\":true}".to_string())
+                    } else {
+                        forbidden()
                     }
                 } else if path.starts_with("/status.json") {
                     let v = local.lock().unwrap().to_json();
@@ -94,6 +201,10 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
                 let _ = s.write_all(head.as_bytes()).await;
                 let _ = s.write_all(body.as_bytes()).await;
                 let _ = s.shutdown().await;
+                if quit {
+                    println!("已从本机页面退出");
+                    std::process::exit(0);
+                }
             });
         }
     });
