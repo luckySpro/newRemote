@@ -18,6 +18,7 @@
   body { margin: 0; font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
   button, input, select { font: inherit; color: inherit; }
   .btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid var(--line); background: #fff; border-radius: 8px; cursor: pointer; white-space: nowrap; }
+  a.btn { text-decoration: none; color: inherit; }
   .btn:hover { border-color: #c9cfdb; background: #f8f9fb; }
   .btn.pri { background: var(--pri); border-color: var(--pri); color: #fff; }
   .btn.pri:hover { background: #2259e0; }
@@ -61,7 +62,8 @@
   .quick .row { display: flex; gap: 8px; }
   .quick .ipt { flex: 1; min-width: 0; height: 38px; font-size: 15px; }
   .quick .btn { height: 38px; }
-  #qcErr { color: var(--bad); font-size: 12px; min-height: 18px; margin-top: 6px; }
+  #qcErr { color: var(--bad); font-size: 12px; margin-top: 6px; }
+  #qcErr:empty { display: none; }
   .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
   .stat { padding: 16px 18px; display: flex; flex-direction: column; justify-content: center; }
   .stat .n { font-size: 26px; font-weight: 600; line-height: 1.2; }
@@ -110,12 +112,49 @@
   #list.rows .dev:hover { box-shadow: none; background: #f8f9fc; }
   #list.rows .dev-h { flex: 1; min-width: 0; align-items: center; }
   #list.rows .tags { width: 300px; flex-shrink: 0; }
+  #list.rows .meta { width: 260px; flex-shrink: 0; }
   #list.rows .acts { width: 220px; flex-shrink: 0; justify-content: flex-end; }
   #list.rows .acts .btn { flex: 0 0 auto; }
 
   .empty { text-align: center; padding: 56px 20px; color: var(--sub); background: var(--panel); border: 1px dashed #d5dbe6; border-radius: var(--radius); grid-column: 1 / -1; }
   .empty svg { width: 40px; height: 40px; color: #c3cad6; }
   .empty h3 { margin: 8px 0 4px; color: var(--text); font-size: 15px; }
+
+  /* ---------- 概览页 ---------- */
+  .stats4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+  .stats4 .stat { padding: 16px 18px; }
+  .stat .ic { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; margin-bottom: 10px; background: var(--pri-soft); color: var(--pri); }
+  .stat .ic svg { width: 18px; height: 18px; }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  .grid3 { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; margin-bottom: 16px; }
+  .grid2 > .sec, .grid3 > .sec { margin-bottom: 0; }
+  .bars { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+  .bar-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) 56px; gap: 10px; align-items: center; font-size: 13px; }
+  .bar-row .track { height: 8px; border-radius: 4px; background: #eef1f6; overflow: hidden; }
+  .bar-row .fill { height: 100%; border-radius: 4px; background: var(--pri); }
+  .bar-row .num { text-align: right; color: var(--sub); font-variant-numeric: tabular-nums; }
+  .mini { display: flex; flex-direction: column; margin-top: 6px; }
+  .mini-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid #f1f3f7; }
+  .mini-row:last-child { border-bottom: 0; }
+  .mini-row .osic { width: 32px; height: 32px; border-radius: 8px; }
+  .mini-row .osic svg { width: 16px; height: 16px; }
+  .mini-row .t { flex: 1; min-width: 0; }
+  .mini-row .t b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mini-row .t span { font-size: 12px; color: var(--sub); }
+  .kv { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 8px 12px; margin-top: 10px; font-size: 13px; }
+  .kv dt { color: var(--sub); } .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .meta { font-size: 12px; color: var(--sub); display: flex; gap: 12px; flex-wrap: wrap; }
+  .meta span { white-space: nowrap; }
+
+  /* ---------- 客户端页 ---------- */
+  .dl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin-top: 12px; }
+  .dl { border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .dl .h { display: flex; gap: 10px; align-items: center; }
+  .dl .h b { display: block; } .dl .h span { font-size: 12px; color: var(--sub); }
+  .tabs { display: inline-flex; gap: 4px; border-bottom: 1px solid var(--line); margin-top: 12px; width: 100%; }
+  .tabs button { border: 0; background: none; padding: 8px 12px; cursor: pointer; color: var(--sub); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .tabs button.on { color: var(--pri); border-bottom-color: var(--pri); font-weight: 500; }
+  .tag.old { background: var(--warn-soft); color: var(--warn); }
 
   /* ---------- 域管理页 ---------- */
   .sec { padding: 18px 20px; margin-bottom: 16px; }
@@ -151,7 +190,7 @@
   #term { width: 100%; height: 100%; padding: 6px; background: #111; }
   .hint { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: rgba(0,0,0,.75); color: #fff; padding: 6px 12px; border-radius: 14px; font-size: 13px; pointer-events: none; transition: opacity .3s; z-index: 30; }
 
-  @media (max-width: 1000px) { .top { grid-template-columns: minmax(0, 1fr); } .twocol { grid-template-columns: minmax(0, 1fr); } #list.rows .tags { display: none; } }
+  @media (max-width: 1000px) { .top, .twocol, .grid2, .grid3 { grid-template-columns: minmax(0, 1fr); } .stats4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } #list.rows .tags, #list.rows .meta { display: none; } }
   @media (max-width: 760px) {
     #app { flex-direction: column; }
     #side { width: auto; height: auto; position: sticky; top: 0; z-index: 5; flex-direction: row; align-items: center; }
@@ -160,7 +199,7 @@
     .side-foot { margin: 0 0 0 auto; border: 0; padding: 8px 12px; } .side-foot .who { display: none; }
     main { padding: 16px 16px 32px; }
     .quick .lbl { display: none; } .quick .btn { padding: 0 11px; } #fView { display: none; } .search { max-width: none; flex-basis: 100%; }
-    .stats { gap: 8px; } .stat { padding: 12px; } .stat .n { font-size: 20px; }
+    .stats { gap: 8px; } .stats4 { gap: 8px; } .bar-row { grid-template-columns: 72px minmax(0, 1fr) 40px; } .stat { padding: 12px; } .stat .n { font-size: 20px; }
     #list.rows .acts { width: auto; }
     #bar { gap: 6px; padding: 0 8px; } #bar .lbl { display: none; } #stat { display: none; }
   }
@@ -180,6 +219,11 @@
   <symbol id="i-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
   <symbol id="i-kbd" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M7 15h10"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-9 4 18 3-9h4"/></symbol>
+  <symbol id="i-dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></symbol>
 </svg>
 
@@ -188,7 +232,10 @@
     <div class="brand"><div class="logo"><svg><use href="#i-monitor"/></svg></div><span class="txt">rdesk 远程管理</span></div>
     <nav>
       <a href="#devices" data-page="devices" class="on"><svg><use href="#i-monitor"/></svg><span>设备</span></a>
+      <a href="#overview" data-page="overview"><svg><use href="#i-home"/></svg><span>概览</span></a>
+      <a href="#clients" data-page="clients"><svg><use href="#i-dl"/></svg><span>客户端</span></a>
       <a href="#domain" data-page="domain" id="domainBtn" hidden><svg><use href="#i-users"/></svg><span id="domainLbl">域管理</span></a>
+      <a href="#account" data-page="account"><svg><use href="#i-user"/></svg><span>账号</span></a>
     </nav>
     <div class="side-foot">
       <div class="avatar" id="avatar">?</div>
@@ -199,8 +246,8 @@
 
   <main>
     <section id="pgDevices">
-      <div class="page-head"><div><h1>设备</h1><p id="scope">所有可访问的设备</p></div></div>
-      <div class="top">
+      <div class="page-head"><div><h1>设备</h1><p id="scope">所有可访问的设备</p></div><div class="meta" id="devCount"></div></div>
+      <div class="top" style="grid-template-columns:minmax(0,1fr)">
         <div class="card quick">
           <h2>快速连接</h2>
           <p>输入设备 ID 或名称，直接发起远程桌面或终端。</p>
@@ -208,11 +255,6 @@
             <button class="btn pri" type="submit"><svg><use href="#i-monitor"/></svg><span class="lbl">远程桌面</span></button>
             <button class="btn" type="button" id="qcShell"><svg><use href="#i-term"/></svg><span class="lbl">终端</span></button></form>
           <div id="qcErr"></div>
-        </div>
-        <div class="stats">
-          <div class="card stat"><div class="n" id="stTotal">0</div><div class="l">设备总数</div></div>
-          <div class="card stat"><div class="n" id="stOn" style="color:var(--ok)">0</div><div class="l">在线</div></div>
-          <div class="card stat"><div class="n" id="stView" style="color:var(--pri)">0</div><div class="l">会话中</div></div>
         </div>
       </div>
       <div class="tools">
@@ -226,7 +268,43 @@
       <div id="list" class="grid"></div>
     </section>
 
+    <section id="pgOverview" hidden>
+      <div class="page-head"><div><h1>概览</h1><p id="ovScope"></p></div></div>
+      <div class="stats4">
+        <div class="card stat"><div class="ic"><svg><use href="#i-monitor"/></svg></div><div class="n" id="stTotal">0</div><div class="l">设备总数</div></div>
+        <div class="card stat"><div class="ic" style="background:var(--ok-soft);color:var(--ok)"><svg><use href="#i-bolt"/></svg></div><div class="n" id="stOn">0</div><div class="l">在线设备</div></div>
+        <div class="card stat"><div class="ic" style="background:#f1ecff;color:#5b3fd1"><svg><use href="#i-term"/></svg></div><div class="n" id="stView">0</div><div class="l">进行中的会话</div></div>
+        <div class="card stat"><div class="ic" style="background:var(--warn-soft);color:var(--warn)"><svg><use href="#i-dl"/></svg></div><div class="n" id="stOld">0</div><div class="l">待升级客户端</div></div>
+      </div>
+      <div id="liveSessions"></div>
+      <div class="grid3">
+        <div class="card sec"><h2>最近连接</h2><div class="muted">本浏览器最近打开过的设备</div><div class="mini" id="ovRecent"></div></div>
+        <div class="card sec"><h2>系统分布</h2><div class="bars" id="ovOs"></div>
+          <h2 style="margin-top:20px">客户端版本</h2><div class="bars" id="ovVer"></div></div>
+      </div>
+      <div class="card sec"><h2>服务器</h2><dl class="kv" id="ovSrv"></dl></div>
+    </section>
+
+    <section id="pgClients" hidden>
+      <div class="page-head"><div><h1>客户端</h1><p>下载并安装客户端，设备会自动接入并出现在设备列表中。</p></div></div>
+      <div class="card sec"><h2>一键安装</h2><div class="muted" id="instTip"></div>
+        <div class="tabs" id="instTabs"><button data-v="mac" class="on">macOS</button><button data-v="linux">Linux</button><button data-v="win">Windows</button></div>
+        <code id="instCmd"></code>
+        <div class="row"><button class="btn sm pri" id="instCopy"><svg><use href="#i-copy"/></svg>复制命令</button><span class="muted" id="instNote"></span></div></div>
+      <div class="card sec"><h2>下载客户端</h2><div class="muted">单文件，无需安装依赖。下载后运行 <b>install</b> 子命令注册为开机自启服务；<b>run</b> 子命令只在前台运行一次。</div>
+        <div class="dl-grid" id="dlGrid"></div></div>
+      <div class="card sec"><h2>已接入客户端</h2><div class="muted" id="cliTip"></div><div class="tbl-wrap"><table id="cliTbl"></table></div></div>
+    </section>
+
     <section id="pgDomain" hidden><div id="panelBox"></div></section>
+
+    <section id="pgAccount" hidden>
+      <div class="page-head"><div><h1>账号</h1><p>当前登录信息与密码</p></div></div>
+      <div class="card sec"><h2>登录信息</h2><dl class="kv" id="acInfo"></dl></div>
+      <div class="card sec" id="acPw"><h2>修改密码</h2>
+        <div class="row"><input class="ipt" id="pwOld" type="password" placeholder="原密码" autocomplete="current-password"><input class="ipt" id="pwNew" type="password" placeholder="新密码（≥8 位）" autocomplete="new-password"><button class="btn" id="pwSave">保存</button></div></div>
+      <div class="card sec" id="acSys" hidden><h2>修改密码</h2><div class="muted">系统管理员密码由服务端启动参数 <b>-admin-pass</b>（或环境变量）设定，修改后重启服务端生效。</div></div>
+    </section>
   </main>
 </div>
 
@@ -269,12 +347,18 @@ const store = {
 const filt = { q: '', status: 'all', os: '', dom: '', view: store.get('view', 'grid') };
 
 // ===== 页面切换（#devices / #domain） =====
+const PAGES = ['devices', 'overview', 'clients', 'domain', 'account'];
+let page = 'devices';
 function route() {
-  const pg = location.hash === '#domain' && !$('#domainBtn').hidden ? 'domain' : 'devices';
-  $('#pgDevices').hidden = pg !== 'devices';
-  $('#pgDomain').hidden = pg !== 'domain';
+  let pg = location.hash.slice(1);
+  if (!PAGES.includes(pg) || (pg === 'domain' && $('#domainBtn').hidden)) pg = 'devices';
+  page = pg;
+  for (const x of PAGES) $('#pg' + x[0].toUpperCase() + x.slice(1)).hidden = x !== pg;
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.dataset.page === pg));
   if (pg === 'domain') openPanel(); else lastInvite = null;
+  if (pg === 'clients') loadEnroll();
+  if (pg === 'account') renderAccount();
+  render();
 }
 window.addEventListener('hashchange', route);
 
@@ -289,9 +373,9 @@ async function refresh() {
 function render() {
   const recent = store.get('recent', []);
   const on = devices.filter(d => d.online).length;
-  $('#stTotal').textContent = devices.length;
-  $('#stOn').textContent = on;
-  $('#stView').textContent = devices.reduce((n, d) => n + (d.viewers || 0), 0);
+  $('#devCount').innerHTML = `<span>共 ${devices.length} 台</span><span style="color:var(--ok)">● ${on} 在线</span>`;
+  if (page === 'overview') renderOverview();
+  if (page === 'clients') renderClients();
   $('#qcList').innerHTML = devices.filter(d => d.online).map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('');
   // 系统管理员按域筛选
   if (me.role === 'system') {
@@ -319,16 +403,19 @@ function render() {
       me.role === 'system' && d.domain ? `<span class="tag dom">${esc(d.domain)}</span>` : '',
       d.viewers ? `<span class="tag view">${d.viewers} 人查看</span>` : '',
       d.online && !d.desktop ? '<span class="tag warn">无桌面</span>' : '',
+      isOld(d.version) ? `<span class="tag old" title="服务器版本 ${esc(srv.version)}">待升级</span>` : '',
     ].join('');
+    const meta = `<div class="meta">${d.version ? `<span>v${esc(d.version)}</span>` : ''}${d.addr ? `<span>IP ${esc(d.addr)}</span>` : ''}<span>${d.online ? '上线于 ' + ago(d.online_since) : '最后在线 ' + ago(d.last_seen)}</span></div>`;
     const acts = d.online
       ? (d.desktop ? `<button class="btn pri sm" data-k="desktop">${icon('monitor')}远程桌面</button>` : '') +
         (d.shell ? `<button class="btn sm" data-k="shell">${icon('term')}终端</button>` : '')
-      : '<span>设备离线</span>';
+      : canManage(d) ? `<span class="spacer">设备离线</span><button class="btn sm danger" data-rm-dev="${esc(d.id)}" title="从列表移除">${icon('trash')}移除</button>` : '<span>设备离线</span>';
     return `<div class="dev ${d.online ? '' : 'off'}" data-id="${esc(d.id)}" data-name="${esc(d.name)}" data-domain="${esc(d.domain)}">
       <div class="dev-h"><div class="osic ${esc(d.os)}">${icon(d.os === 'linux' ? 'term' : 'monitor')}<span class="dot ${d.online ? 'on' : ''}"></span></div>
         <div class="dev-t"><div class="nm" title="${esc(d.name || d.id)}">${esc(d.name || d.id)}</div>
           <div class="id">ID ${esc(d.id)}<button class="copy" data-copy="${esc(d.id)}" title="复制 ID">${icon('copy')}</button></div></div></div>
       <div class="tags">${tags}</div>
+      ${meta}
       <div class="acts">${acts}</div>
     </div>`;
   }).join('');
@@ -336,15 +423,129 @@ function render() {
     const el = b.closest('.dev');
     b.onclick = e => { e.stopPropagation(); connect(el.dataset.id, el.dataset.name, b.dataset.k, el.dataset.domain); };
   });
+  L.querySelectorAll('[data-rm-dev]').forEach(b => b.onclick = async () => {
+    const el = b.closest('.dev');
+    if (!confirm(`从列表移除 ${el.dataset.name || el.dataset.id}？设备再次上线时会重新出现；要彻底移除请在设备上运行 rdesk-agent uninstall。`)) return;
+    try { await api('/api/devices/remove', { id: el.dataset.id, domain: el.dataset.domain }); refresh(); } catch (e) { alert(e.message); }
+  });
   L.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => { navigator.clipboard?.writeText(b.dataset.copy); hint('已复制设备 ID'); });
 }
+
+// ===== 工具 =====
+let srv = { version: '' };
+const isAdmin = () => me.role === 'system' || me.role === 'owner' || me.role === 'admin';
+const canManage = d => me.role === 'system' || (isAdmin() && d.domain === me.domain);
+// 语义化版本比较：a < b 返回真
+function verLt(a, b) {
+  const p = v => String(v || '').replace(/^v/, '').split(/[.+-]/).slice(0, 3).map(n => parseInt(n) || 0);
+  const x = p(a), y = p(b);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
+}
+const isOld = v => !!(srv.version && v && verLt(v, srv.version));
+function ago(t) {
+  const s = (Date.now() - new Date(t)) / 1000;
+  if (!t || isNaN(s)) return '—';
+  if (s < 60) return '刚刚';
+  if (s < 3600) return Math.floor(s / 60) + ' 分钟前';
+  if (s < 86400) return Math.floor(s / 3600) + ' 小时前';
+  return Math.floor(s / 86400) + ' 天前';
+}
+function bars(el, pairs) {
+  const max = Math.max(1, ...pairs.map(p => p[1]));
+  el.innerHTML = pairs.length ? pairs.map(([k, n, color]) => `<div class="bar-row"><span>${esc(k)}</span><div class="track"><div class="fill" style="width:${n / max * 100}%;${color ? 'background:' + color : ''}"></div></div><span class="num">${n} 台</span></div>`).join('')
+    : '<div class="muted">暂无数据</div>';
+}
+const OSCOLOR = { windows: '#1d64d8', macos: '#5b47d6', linux: '#c2610c' };
+const osIcon = d => `<div class="osic ${esc(d.os)}">${icon(d.os === 'linux' ? 'term' : 'monitor')}<span class="dot ${d.online ? 'on' : ''}"></span></div>`;
+
+// ===== 概览 =====
+function renderOverview() {
+  $('#stTotal').textContent = devices.length;
+  $('#stOn').textContent = devices.filter(d => d.online).length;
+  $('#stView').textContent = devices.reduce((n, d) => n + (d.viewers || 0), 0);
+  $('#stOld').textContent = devices.filter(d => isOld(d.version)).length;
+  const cnt = key => Object.entries(devices.reduce((m, d) => (m[key(d)] = (m[key(d)] || 0) + 1, m), {})).sort((a, b) => b[1] - a[1]);
+  bars($('#ovOs'), cnt(d => d.os || '').map(([k, n]) => [OS[k] || k || '未知', n, OSCOLOR[k]]));
+  bars($('#ovVer'), cnt(d => d.version || '').map(([k, n]) => [k ? 'v' + k : '未知', n, isOld(k) ? '#d97706' : '']));
+  const recent = store.get('recent', []).map(id => devices.find(d => d.id === id)).filter(Boolean).slice(0, 6);
+  $('#ovRecent').innerHTML = recent.length ? recent.map(d => `<div class="mini-row" data-id="${esc(d.id)}">${osIcon(d)}
+      <div class="t"><b>${esc(d.name || d.id)}</b><span>${d.online ? '在线' : '离线 · 最后在线 ' + ago(d.last_seen)}</span></div>
+      ${d.online && d.desktop ? `<button class="btn sm pri" data-ov="desktop">${icon('monitor')}桌面</button>` : ''}${d.online && d.shell ? `<button class="btn sm" data-ov="shell">${icon('term')}</button>` : ''}</div>`).join('')
+    : '<div class="muted" style="padding:16px 0">还没有连接记录，到 <a href="#devices">设备</a> 页发起第一次连接。</div>';
+  $('#ovRecent').querySelectorAll('[data-ov]').forEach(b => b.onclick = () => {
+    const d = devices.find(x => x.id === b.closest('.mini-row').dataset.id);
+    d && connect(d.id, d.name, b.dataset.ov, d.domain);
+  });
+  $('#ovSrv').innerHTML = `<dt>服务端版本</dt><dd>v${esc(srv.version || '?')}</dd>
+    <dt>运行时长</dt><dd>${srv.started ? ago(srv.started).replace('前', '') + '（启动于 ' + fmt(srv.started) + '）' : '—'}</dd>
+    <dt>连接地址</dt><dd><code style="display:inline;padding:2px 6px;margin:0">${esc(agentServer())}</code></dd>
+    <dt>TURN 中继</dt><dd>${srv.turn ? '<span class="tag on">已开启</span>' : '<span class="tag">未开启</span>'}</dd>
+    ${me.role === 'system' ? `<dt>自助注册域</dt><dd>${srv.allow_register ? '允许' : '已关闭'}</dd>` : ''}`;
+  if (typeof renderLiveSessions === 'function') renderLiveSessions();
+}
+
+// ===== 客户端 =====
+// 客户端从 GitHub Release 下载（CI 推送 v* 标签时自动发布）
+const RELEASE = 'https://github.com/luckySpro/newRemote/releases/latest/download/';
+const PLATS = [
+  { k: 'mac', os: 'macos', name: 'macOS', sub: 'Apple 芯片（M 系列）', file: 'rdesk-agent-darwin-arm64' },
+  { k: 'mac', os: 'macos', name: 'macOS', sub: 'Intel 芯片', file: 'rdesk-agent-darwin-amd64' },
+  { k: 'win', os: 'windows', name: 'Windows', sub: '64 位（x64）', file: 'rdesk-agent-windows-amd64.exe' },
+  { k: 'linux', os: 'linux', name: 'Linux', sub: 'x86_64', file: 'rdesk-agent-linux-amd64' },
+  { k: 'linux', os: 'linux', name: 'Linux', sub: 'ARM64', file: 'rdesk-agent-linux-arm64' },
+];
+let enrollTok = '', instOs = /Win/.test(navigator.platform) ? 'win' : /Linux/.test(navigator.platform) ? 'linux' : 'mac';
+async function loadEnroll() {
+  enrollTok = '';
+  try {
+    if (me.role === 'system') enrollTok = srv.agent_token || '';
+    else if (isAdmin()) enrollTok = (await api('/api/domain')).enroll_token || '';
+  } catch {}
+  renderClients();
+}
+function installCmd(k) {
+  const s = agentServer(), t = enrollTok || '<令牌>';
+  if (k === 'win') return `iwr -UseBasicParsing -OutFile rdesk-agent.exe ${RELEASE}rdesk-agent-windows-amd64.exe\n.\\rdesk-agent.exe install --server ${s} --token ${t}`;
+  if (k === 'mac') return `curl -fL -o rdesk-agent ${RELEASE}rdesk-agent-darwin-$(uname -m | sed 's/x86_64/amd64/')\nchmod +x rdesk-agent && ./rdesk-agent install --server ${s} --token ${t}`;
+  return `curl -fL -o rdesk-agent ${RELEASE}rdesk-agent-linux-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')\nchmod +x rdesk-agent && sudo ./rdesk-agent install --server ${s} --token ${t}`;
+}
+function renderClients() {
+  $('#instTabs').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === instOs));
+  $('#instCmd').textContent = installCmd(instOs);
+  $('#instTip').textContent = me.role === 'system' ? (enrollTok ? '使用服务端全局令牌接入（设备不属于任何域）。要接入某个域，请用该域的设备注册令牌。' : '服务端未设置 -agent-token，请改用某个域的设备注册令牌。')
+    : isAdmin() ? `使用本域的设备注册令牌，设备会自动归入「${me.domain_name || me.domain}」。` : '安装命令中的令牌需要向域管理员索取。';
+  $('#instNote').textContent = { mac: '在“终端”中运行；安装为当前用户的登录项', linux: '以 root 安装为系统服务（systemd）；去掉 sudo 则安装为用户服务', win: '在 PowerShell 中运行；安装为登录时启动的计划任务' }[instOs];
+  $('#dlGrid').innerHTML = PLATS.map(p => `<div class="dl"><div class="h"><div class="osic ${p.os}">${icon(p.os === 'linux' ? 'term' : 'monitor')}</div><div><b>${p.name}</b><span>${p.sub}</span></div></div>
+    <a class="btn sm" href="${RELEASE}${p.file}" download>${icon('dl')}下载</a></div>`).join('');
+  const rows = [...devices].sort((a, b) => (isOld(b.version) - isOld(a.version)) || (b.online - a.online));
+  $('#cliTip').textContent = srv.version ? `服务端版本 v${srv.version}；低于该版本的客户端标记为“待升级”，在设备上重新执行安装命令即可升级。` : '';
+  $('#cliTbl').innerHTML = `<tr><th>设备</th><th>系统</th><th>客户端版本</th><th>IP 地址</th><th>状态</th>${me.role === 'system' ? '<th>域</th>' : ''}</tr>` +
+    (rows.map(d => `<tr><td><b>${esc(d.name || d.id)}</b><div class="muted">${esc(d.id)}</div></td><td>${esc(OS[d.os] || d.os)} ${esc(d.arch)}</td>
+      <td>${d.version ? 'v' + esc(d.version) : '—'} ${isOld(d.version) ? '<span class="tag old">待升级</span>' : ''}</td><td>${esc(d.addr || '—')}</td>
+      <td>${d.online ? '<span class="tag on">在线</span>' : `<span class="tag">离线</span> <span class="muted">${ago(d.last_seen)}</span>`}</td>
+      ${me.role === 'system' ? `<td>${d.domain ? `<span class="tag dom">${esc(d.domain)}</span>` : '<span class="muted">全局</span>'}</td>` : ''}</tr>`).join('')
+    || '<tr><td colspan="6" class="muted">还没有客户端接入</td></tr>');
+}
+$('#instTabs').querySelectorAll('button').forEach(b => b.onclick = () => { instOs = b.dataset.v; renderClients(); });
+$('#instCopy').onclick = () => { navigator.clipboard?.writeText(installCmd(instOs)); hint('已复制安装命令'); };
+
+// ===== 账号 =====
+function renderAccount() {
+  const sys = me.role === 'system';
+  $('#acInfo').innerHTML = `<dt>用户名</dt><dd>${esc(me.user)}</dd><dt>角色</dt><dd>${ROLE[me.role] || esc(me.role)}</dd>
+    ${sys ? '' : `<dt>所属域</dt><dd>${esc(me.domain_name || me.domain)}（${esc(me.domain)}）</dd>`}`;
+  $('#acPw').hidden = sys; $('#acSys').hidden = !sys;
+}
+$('#pwSave').onclick = async () => {
+  try { await api('/api/password', { old: $('#pwOld').value, new: $('#pwNew').value }); alert('密码已修改'); $('#pwOld').value = $('#pwNew').value = ''; } catch (e) { alert(e.message); }
+};
 
 function emptyHtml() {
   if (devices.length) return `<div class="empty">${icon('search')}<h3>没有匹配的设备</h3><div>换个关键词或筛选条件试试</div></div>`;
   const admin = me.role === 'owner' || me.role === 'admin';
   return `<div class="empty">${icon('monitor')}<h3>还没有设备</h3>
-    <div>${admin ? '到 <a href="#domain">域管理</a> 复制安装命令，在要管理的电脑上运行即可接入。'
-      : me.role === 'system' ? '在要管理的电脑上运行 <code>rdesk-agent install --server … --token …</code>，或先创建域。'
+    <div>${admin || me.role === 'system' ? '到 <a href="#clients">客户端</a> 页复制安装命令，在要管理的电脑上运行即可接入。'
       : '请联系域管理员把设备加入本域。'}</div></div>`;
 }
 
@@ -719,7 +920,7 @@ function renderDomain(box, d) {
   box.innerHTML = `<div class="page-head"><div><h1>${esc(d.name)}</h1><p>域标识 <b>${esc(d.id)}</b> · 我的角色：${ROLE[d.role]}</p></div></div>
   ${isAdmin ? `<div class="card sec"><h2>添加设备到本域</h2>
     <div class="muted">在要管理的电脑上运行下面的命令（安装为开机自启服务），设备会自动出现在本域的设备列表中：</div>
-    <code>rdesk-agent install --server ${esc(agentServer())} --token ${esc(tok)}</code>
+    <code>rdesk-agent install --server ${esc(agentServer())} --token ${esc(tok)}</code><div class="muted">还没有客户端？到 <a href="#clients">客户端</a> 页下载，或直接复制一键安装命令。</div>
     <div class="row"><button class="btn sm pri" data-a="copycmd">${icon('copy')}复制命令</button><button class="btn sm" data-a="copytok">复制令牌</button><button class="btn sm danger" data-a="rotate">重新生成令牌</button><span class="muted">重新生成后旧令牌失效，已在线设备重连时需要新令牌</span></div></div>` : ''}
   <div class="twocol">
   ${isAdmin ? `<div class="card sec"><h2>邀请成员</h2><div class="muted">生成邀请链接发给同事，对方打开后设置用户名和密码即可加入。</div>
@@ -741,8 +942,7 @@ ${esc(joinLink)}</code><button class="btn sm" data-a="copyinv">${icon('copy')}�
       <td class="muted">${fmt(m.created)}</td><td style="text-align:right">${canDel ? `<button class="btn sm danger" data-rm="${esc(m.username)}">移除</button>` : ''}</td></tr>`;
   }).join('')}</table></div></div>
   </div>
-  <div class="card sec"><h2>修改我的密码</h2>
-  <div class="row"><input class="ipt" id="pwOld" type="password" placeholder="原密码" autocomplete="current-password"><input class="ipt" id="pwNew" type="password" placeholder="新密码（≥8 位）" autocomplete="new-password"><button class="btn" data-a="pw">保存</button></div></div>`;
+`;
 
   const cmd = `rdesk-agent install --server ${agentServer()} --token ${tok}`;
   const on = (sel, fn) => { const el = box.querySelector(sel); if (el) el.onclick = fn; };
@@ -756,7 +956,6 @@ ${esc(joinLink)}</code><button class="btn sm" data-a="copyinv">${icon('copy')}�
     lastInvite = await api('/api/domain/invites', { role: $('#invRole').value, hours: +$('#invHours').value, uses: +$('#invUses').value });
     openPanel();
   }));
-  on('[data-a=pw]', act(async () => { await api('/api/password', { old: $('#pwOld').value, new: $('#pwNew').value }); alert('密码已修改'); $('#pwOld').value = $('#pwNew').value = ''; }));
   box.querySelectorAll('[data-revoke]').forEach(b => b.onclick = act(async () => { await api('/api/domain/invites/revoke', { id: b.dataset.revoke }); openPanel(); }));
   box.querySelectorAll('[data-rm]').forEach(b => b.onclick = act(async () => {
     if (confirm(`确定移除 ${b.dataset.rm}？其登录会话立即失效。`)) { await api('/api/domain/members/remove', { username: b.dataset.rm }); openPanel(); }
@@ -764,7 +963,8 @@ ${esc(joinLink)}</code><button class="btn sm" data-a="copyinv">${icon('copy')}�
   box.querySelectorAll('[data-role]').forEach(sel => sel.onchange = act(async () => { await api('/api/domain/members/role', { username: sel.dataset.role, role: sel.value }); openPanel(); }));
 }
 
-loadMe().then(() => { route(); return refresh(); });
+async function loadSrv() { try { srv = await api('/api/server'); } catch {} }
+Promise.all([loadMe(), loadSrv()]).then(() => { route(); return refresh(); });
 setInterval(() => { if ($('#session').hidden) refresh(); }, 3000);
 </script>
 </body>
