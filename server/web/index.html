@@ -32,11 +32,29 @@
   .tag.shell { background: #e0e7ff; color: #3730a3; }
   #stage canvas, #stage video { transform-origin: 0 0; }
   .hint { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: rgba(0,0,0,.75); color: #fff; padding: 6px 12px; border-radius: 14px; font-size: 13px; pointer-events: none; transition: opacity .3s; }
+  #who { font-size: 13px; font-weight: normal; color: #cbd5e1; display: flex; gap: 14px; align-items: center; }
+  #who a { color: #cbd5e1; text-decoration: none; }
+  #who a:hover { color: #fff; }
+  .dtag { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: #eef2ff; color: #3730a3; margin-left: 6px; }
+  #panel { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: flex-start; justify-content: center; z-index: 10; overflow: auto; }
+  #panel[hidden] { display: none; }
+  #panel .box { background: #fff; margin: 6vh 12px; padding: 20px 22px; border-radius: 12px; width: min(640px, 100%); box-sizing: border-box; }
+  #panel h2 { margin: 0 0 4px; font-size: 18px; }
+  #panel h3 { margin: 20px 0 8px; font-size: 14px; color: #374151; }
+  #panel table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  #panel td, #panel th { text-align: left; padding: 6px 4px; border-bottom: 1px solid #f0f0f0; }
+  #panel code { display: block; background: #f3f4f6; padding: 8px 10px; border-radius: 6px; font-size: 12px; word-break: break-all; white-space: pre-wrap; }
+  #panel input { font-size: 13px; padding: 5px 8px; border: 1px solid #d1d5db; border-radius: 6px; }
+  #panel button, #panel select { font-size: 12px; padding: 4px 10px; border: 1px solid #d1d5db; background: #fff; border-radius: 6px; cursor: pointer; }
+  #panel button.danger { color: #b91c1c; }
+  #panel .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #panel .muted { color: #6b7280; font-size: 12px; }
   @media (max-width: 700px) { main { flex-direction: column; } #list { width: auto; max-height: 30vh; } }
 </style>
 </head>
 <body>
-<header style="display:flex;justify-content:space-between;align-items:center">rdesk 远程管理 · PoC<a href="#" id="logout" style="color:#cbd5e1;font-size:13px;font-weight:normal;text-decoration:none">退出</a></header>
+<header style="display:flex;justify-content:space-between;align-items:center"><span id="brand">rdesk 远程管理</span><span id="who"><span id="me"></span><a href="#" id="domainBtn" hidden>域管理</a><a href="#" id="logout">退出</a></span></header>
+<div id="panel" hidden><div class="box" id="panelBox"></div></div>
 <main>
   <div id="list"></div>
   <div id="view">
@@ -55,22 +73,23 @@ if (location.username) location.replace(location.origin + location.pathname);
 const $ = s => document.querySelector(s);
 const cv = $('#cv'), ctx = cv.getContext('2d'), vid = $('#vid');
 let ws = null, pc = null, sid = '', mode = '', frames = 0, fallbackTimer = null;
+let me = { role: 'system', domain: '' };
+const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 async function refresh() {
   const res = await fetch('/api/devices');
   if (res.status === 401) return location.replace('/login.html');
   const devs = await res.json();
-  const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const OS = { macos: 'macOS', windows: 'Windows', linux: 'Linux' };
   $('#list').innerHTML = devs.map(d => `
-    <div class="dev ${d.online ? '' : 'off'}" data-id="${esc(d.id)}" data-name="${esc(d.name)}">
-      <span class="dot" style="background:${d.online ? '#22c55e' : '#9ca3af'}"></span>${esc(d.name || d.id)}
+    <div class="dev ${d.online ? '' : 'off'}" data-id="${esc(d.id)}" data-name="${esc(d.name)}" data-domain="${esc(d.domain)}">
+      <span class="dot" style="background:${d.online ? '#22c55e' : '#9ca3af'}"></span>${esc(d.name || d.id)}${me.role === 'system' && d.domain ? `<span class="dtag">${esc(d.domain)}</span>` : ''}
       <div class="meta">${OS[d.os] || esc(d.os)}${d.arch ? ' ' + esc(d.arch) : ''} · ${d.online ? '在线' : '离线'}${d.viewers ? ' · ' + d.viewers + ' 人查看' : ''}${d.online && !d.desktop ? ' · 无桌面' : ''}</div>
       ${d.online ? `<div class="acts">${d.desktop ? '<button data-k="desktop">🖥 桌面</button>' : ''}${d.shell ? '<button data-k="shell">⌨ 终端</button>' : ''}</div>` : ''}
-    </div>`).join('') || '<div class="dev off">暂无设备</div>';
+    </div>`).join('') || `<div class="dev off">暂无设备${me.role === 'owner' || me.role === 'admin' ? '<div class="meta">点右上角“域管理”获取设备注册令牌</div>' : ''}</div>`;
   document.querySelectorAll('.dev .acts button').forEach(b => {
     const el = b.closest('.dev');
-    b.onclick = e => { e.stopPropagation(); connect(el.dataset.id, el.dataset.name, b.dataset.k); };
+    b.onclick = e => { e.stopPropagation(); connect(el.dataset.id, el.dataset.name, b.dataset.k, el.dataset.domain); };
   });
 }
 
@@ -148,10 +167,10 @@ function stopShell() {
 }
 window.addEventListener('resize', () => { if (fit && term) fit.fit(); });
 
-function connect(id, name, kind = 'desktop') {
+function connect(id, name, kind = 'desktop', domain = '') {
   disconnect();
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(`${proto}://${location.host}/ws/view?id=${encodeURIComponent(id)}`);
+  ws = new WebSocket(`${proto}://${location.host}/ws/view?id=${encodeURIComponent(id)}&domain=${encodeURIComponent(domain)}`);
   ws.binaryType = 'blob';
   $('#title').textContent = '连接中：' + (name || id);
   ws.onopen = () => {
@@ -349,7 +368,107 @@ setInterval(async () => {
   }
   frames = 0;
 }, 1000);
-setInterval(refresh, 3000); refresh();
+// ---------- 身份与域管理 ----------
+const ROLE = { owner: '所有者', admin: '管理员', member: '成员', system: '系统管理员' };
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (r.status === 401) { location.replace('/login.html'); throw new Error('未登录'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ('请求失败 ' + r.status));
+  return j;
+}
+async function loadMe() {
+  try { me = await api('/api/me'); } catch { return; }
+  $('#me').textContent = me.role === 'system' ? `${me.user}（系统管理员）` : `${me.domain_name || me.domain} · ${me.user}（${ROLE[me.role] || me.role}）`;
+  $('#domainBtn').hidden = false;
+  $('#domainBtn').textContent = me.role === 'system' ? '所有域' : '域管理';
+}
+$('#domainBtn').onclick = e => { e.preventDefault(); openPanel(); };
+$('#panel').onclick = e => { if (e.target.id === 'panel') $('#panel').hidden = true; };
+const fmt = t => new Date(t).toLocaleString();
+const agentServer = () => (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
+let lastInvite = null;
+
+async function openPanel() {
+  $('#panel').hidden = false;
+  const box = $('#panelBox');
+  try {
+    if (me.role === 'system') return renderSystem(box, await api('/api/domains'));
+    renderDomain(box, await api('/api/domain'));
+  } catch (e) { box.innerHTML = `<p>${esc(e.message)}</p>`; }
+}
+
+function renderSystem(box, list) {
+  box.innerHTML = `<div class="row" style="justify-content:space-between"><h2>所有域</h2><button data-a="close">关闭</button></div>
+    <table><tr><th>域</th><th>名称</th><th>成员</th><th>设备（在线）</th><th>创建时间</th><th></th></tr>
+    ${list.map(d => `<tr><td>${esc(d.id)}</td><td>${esc(d.name)}</td><td>${d.member_count}</td><td>${d.device_count}（${d.online_count}）</td><td>${fmt(d.created)}</td>
+      <td><button class="danger" data-del="${esc(d.id)}">删除</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">暂无域</td></tr>'}</table>
+    <h3>创建域</h3>
+    <div class="row"><input id="ndId" placeholder="域标识"><input id="ndName" placeholder="名称"><input id="ndUser" placeholder="所有者用户名"><input id="ndPass" type="password" placeholder="初始密码（≥8 位）"><button id="ndGo">创建</button></div>
+    <p class="muted">也可在登录页“注册新域”自助注册（启动参数 -allow-register=false 可关闭）。</p>`;
+  box.querySelector('[data-a=close]').onclick = () => $('#panel').hidden = true;
+  box.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    if (!confirm(`确定删除域 ${b.dataset.del}？其成员将无法登录，设备将被断开。`)) return;
+    try { await api('/api/domains/delete', { id: b.dataset.del }); openPanel(); refresh(); } catch (e) { alert(e.message); }
+  });
+  $('#ndGo').onclick = async () => {
+    try {
+      await api('/api/register', { domain: $('#ndId').value.trim(), name: $('#ndName').value.trim(), username: $('#ndUser').value.trim(), password: $('#ndPass').value });
+      openPanel();
+    } catch (e) { alert(e.message); }
+  };
+}
+
+function renderDomain(box, d) {
+  const isAdmin = d.role === 'owner' || d.role === 'admin', isOwner = d.role === 'owner';
+  const tok = d.enroll_token || '';
+  const joinLink = lastInvite ? `${location.origin}/login.html?join&domain=${encodeURIComponent(d.id)}&invite=${encodeURIComponent(lastInvite.code)}` : '';
+  box.innerHTML = `<div class="row" style="justify-content:space-between"><div><h2>${esc(d.name)}</h2><div class="muted">域标识：${esc(d.id)} · 我的角色：${ROLE[d.role]}</div></div><button data-a="close">关闭</button></div>
+  ${isAdmin ? `<h3>添加设备到本域</h3>
+    <p class="muted">在设备上用下面的令牌运行 Agent，设备会自动出现在本域的设备列表中：</p>
+    <code>rdesk-agent install --server ${esc(agentServer())} --token ${esc(tok)}</code>
+    <div class="row" style="margin-top:6px"><button data-a="copytok">复制令牌</button><button data-a="rotate" class="danger">重新生成令牌</button><span class="muted">重新生成后旧令牌失效，已在线设备重连时需要新令牌</span></div>
+    <h3>邀请成员</h3>
+    <div class="row"><select id="invRole"><option value="member">成员</option>${isOwner ? '<option value="admin">管理员</option>' : ''}</select>
+      有效期<select id="invHours"><option value="24">1 天</option><option value="168" selected>7 天</option><option value="720">30 天</option></select>
+      可用<select id="invUses"><option>1</option><option>5</option><option>20</option><option>100</option></select>次
+      <button data-a="invite">生成邀请码</button></div>
+    ${lastInvite ? `<p class="muted" style="margin-bottom:4px">邀请码（只显示这一次）：</p><code>${esc(lastInvite.code)}
+${esc(joinLink)}</code><div class="row" style="margin-top:6px"><button data-a="copyinv">复制邀请链接</button></div>` : ''}
+    ${(d.invites || []).length ? `<table style="margin-top:8px"><tr><th>角色</th><th>剩余次数</th><th>过期时间</th><th>创建者</th><th></th></tr>
+      ${d.invites.map(i => `<tr><td>${ROLE[i.role]}</td><td>${i.remaining}</td><td>${fmt(i.expires)}</td><td>${esc(i.created_by)}</td><td><button data-revoke="${esc(i.id)}">作废</button></td></tr>`).join('')}</table>` : ''}` : ''}
+  <h3>成员（${d.members.length}）</h3>
+  <table><tr><th>用户名</th><th>角色</th><th>加入时间</th><th></th></tr>
+  ${d.members.map(m => {
+    const canRole = isOwner && m.role !== 'owner';
+    const canDel = m.role !== 'owner' && m.username !== me.user && (isOwner || (d.role === 'admin' && m.role === 'member'));
+    return `<tr><td>${esc(m.username)}${m.username === me.user ? ' <span class="muted">（我）</span>' : ''}</td>
+      <td>${canRole ? `<select data-role="${esc(m.username)}"><option value="member" ${m.role === 'member' ? 'selected' : ''}>成员</option><option value="admin" ${m.role === 'admin' ? 'selected' : ''}>管理员</option></select>` : ROLE[m.role]}</td>
+      <td>${fmt(m.created)}</td><td>${canDel ? `<button class="danger" data-rm="${esc(m.username)}">移除</button>` : ''}</td></tr>`;
+  }).join('')}</table>
+  <h3>修改我的密码</h3>
+  <div class="row"><input id="pwOld" type="password" placeholder="原密码" autocomplete="current-password"><input id="pwNew" type="password" placeholder="新密码（≥8 位）" autocomplete="new-password"><button data-a="pw">保存</button></div>`;
+
+  const on = (sel, fn) => { const el = box.querySelector(sel); if (el) el.onclick = fn; };
+  const act = fn => async () => { try { await fn(); } catch (e) { alert(e.message); } };
+  on('[data-a=close]', () => { $('#panel').hidden = true; lastInvite = null; });
+  on('[data-a=copytok]', () => navigator.clipboard.writeText(tok));
+  on('[data-a=copyinv]', () => navigator.clipboard.writeText(joinLink));
+  on('[data-a=rotate]', act(async () => { if (confirm('重新生成后旧令牌立即失效，确定？')) { await api('/api/domain/enroll/rotate', {}); openPanel(); } }));
+  on('[data-a=invite]', act(async () => {
+    lastInvite = await api('/api/domain/invites', { role: $('#invRole').value, hours: +$('#invHours').value, uses: +$('#invUses').value });
+    openPanel();
+  }));
+  on('[data-a=pw]', act(async () => { await api('/api/password', { old: $('#pwOld').value, new: $('#pwNew').value }); alert('密码已修改'); $('#pwOld').value = $('#pwNew').value = ''; }));
+  box.querySelectorAll('[data-revoke]').forEach(b => b.onclick = act(async () => { await api('/api/domain/invites/revoke', { id: b.dataset.revoke }); openPanel(); }));
+  box.querySelectorAll('[data-rm]').forEach(b => b.onclick = act(async () => {
+    if (confirm(`确定移除 ${b.dataset.rm}？其登录会话立即失效。`)) { await api('/api/domain/members/remove', { username: b.dataset.rm }); openPanel(); }
+  }));
+  box.querySelectorAll('[data-role]').forEach(sel => sel.onchange = act(async () => { await api('/api/domain/members/role', { username: sel.dataset.role, role: sel.value }); openPanel(); }));
+}
+
+loadMe().then(refresh);
+setInterval(refresh, 3000);
 </script>
 </body>
 </html>
