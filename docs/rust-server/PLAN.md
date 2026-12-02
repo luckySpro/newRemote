@@ -54,3 +54,12 @@
 
 - 最终产品名与二进制名（建议 `rdesk`）。
 - 是否在阶段 6 之后再做 Tauri 桌面外壳（方案 A 的界面部分仍可叠加在本方案之上）。
+
+## PR #1 域功能的兼容约定（来自域注册线程，2026-12-02）
+
+1. `domains.json`：`{"version":1,"domains":{id:{id,name,enroll_secret,created,users:{name:{username,role,salt,hash,created}},invites:[{id,code_hash,role,expires,remaining,created_by,created}]}}}`
+2. 密码哈希：PBKDF2-HMAC-SHA256，210000 次，32 字节；salt 为 base64url 字符串、按原始字节使用；hash 为无填充标准 base64。
+3. 邀请码：`code_hash` = sha256(去首尾空格的明文) 的 hex。
+4. 设备令牌：`d.<id>.<enroll_secret>`，常量时间比较。
+5. 会话 Cookie：base64url(`domain|user|exp`) + `.` + HMAC-SHA256；重启即失效，无需跨实现兼容。
+6. Hub 键为 `domain/id`；`/ws/view?id&domain` 中域成员的 domain 由服务端强制为会话所属域。
