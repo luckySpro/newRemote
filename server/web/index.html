@@ -361,7 +361,8 @@
 if (location.username) location.replace(location.origin + location.pathname);
 const $ = s => document.querySelector(s);
 const cv = $('#cv'), ctx = cv.getContext('2d'), vid = $('#vid');
-let ws = null, pc = null, sid = '', mode = '', frames = 0, fallbackTimer = null;
+// frames：本秒 JPEG 帧数（状态面板每秒清零）；jpegFrames：本次连接累计收到的 JPEG 帧数
+let ws = null, pc = null, sid = '', mode = '', frames = 0, jpegFrames = 0, fallbackTimer = null;
 let me = { role: 'system', domain: '' };
 let devices = [];
 // 数字设备 ID 显示为 123 456 789；输入时忽略空格与短横
@@ -688,6 +689,7 @@ window.addEventListener('resize', () => { if (fit && term) fit.fit(); });
 let curDev = {};
 function connect(id, name, kind = 'desktop', domain = '') {
   disconnect();
+  jpegFrames = 0;
   curDev = { id, domain };
   store.set('recent', [id, ...store.get('recent', []).filter(x => x !== id)].slice(0, 20));
   $('#session').hidden = false;
@@ -732,7 +734,7 @@ function connect(id, name, kind = 'desktop', domain = '') {
     live.decodeMs.push(performance.now() - t0);
     if (cv.width !== bmp.width || cv.height !== bmp.height) { cv.width = bmp.width; cv.height = bmp.height; }
     ctx.drawImage(bmp, 0, 0); bmp.close();
-    frames++;
+    frames++; jpegFrames++;
   };
   ws.onclose = () => {
     if (ws !== sock) return;   // 已主动断开或已换到别的设备
