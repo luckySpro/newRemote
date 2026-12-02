@@ -202,6 +202,8 @@ impl Local {
             "online_secs": self.connected_since.map(|t| (now - t).as_secs()),
             "last_error": self.last_error,
             "access": self.access,
+            "input_ok": crate::input::AVAILABLE.load(std::sync::atomic::Ordering::Relaxed),
+            "input_error": crate::input::UNAVAILABLE_REASON.lock().unwrap().clone(),
             "info": agent_info(&self.os_version),
             "viewers": self.viewers.iter().map(|(vid, user, ip, since)| json!({
                 "vid": vid, "user": user, "ip": ip, "secs": (now - *since).as_secs(),

@@ -61,6 +61,7 @@ pub trait InputSink: Send {
     fn handle(&mut self, ev: InputEvent);
 }
 
+#[allow(dead_code)]
 pub struct LogSink;
 impl InputSink for LogSink {
     fn handle(&mut self, ev: InputEvent) {
@@ -121,8 +122,10 @@ mod native {
     }
 
     impl EnigoSink {
-        pub fn new() -> anyhow::Result<Self> {
-            let enigo = Enigo::new(&Settings::default())
+        /// prompt：macOS 上没有“辅助功能”权限时是否弹出系统授权提示（只在第一次尝试时弹）
+        pub fn new(prompt: bool) -> anyhow::Result<Self> {
+            let settings = Settings { open_prompt_to_get_permissions: prompt, ..Settings::default() };
+            let enigo = Enigo::new(&settings)
                 .map_err(|e| anyhow::anyhow!("初始化输入失败：{e:?}"))?;
             // enigo 坐标空间（macOS 为逻辑点，与 Retina 像素不同，所以用归一化坐标换算）
             let (w, h) = enigo.main_display().map_err(|e| anyhow::anyhow!("{e:?}"))?;
@@ -476,13 +479,83 @@ mod native {
     }
 }
 
+/// 键鼠注入当前是否可用（本机状态页显示；macOS 未授予“辅助功能”权限时为 false）
+pub static AVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 不可用的原因（本机状态页显示）
+pub static UNAVAILABLE_REASON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// 打开键鼠注入。初始化失败时（典型：macOS 启动时还没授予“辅助功能”权限）不再永久退化为只打日志，
+/// 而是在收到控制事件时每隔几秒重试，用户授权后无需重启 Agent 即可生效。
 pub fn open() -> Box<dyn InputSink> {
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    match native::EnigoSink::new() {
-        Ok(s) => return Box::new(s),
-        Err(e) => eprintln!("原生输入不可用，仅记录日志：{e:#}"),
+    let mut r = Retry { inner: None, area: None, last_try: None, tries: 0 };
+    r.try_open();
+    Box::new(r)
+}
+
+struct Retry {
+    inner: Option<Box<dyn InputSink>>,
+    /// 尚未可用期间收到的显示器切换，可用后补发
+    area: Option<Option<Rect>>,
+    last_try: Option<std::time::Instant>,
+    tries: u32,
+}
+
+impl Retry {
+    fn try_open(&mut self) {
+        self.last_try = Some(std::time::Instant::now());
+        let first = self.tries == 0;
+        self.tries += 1;
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        match native::EnigoSink::new(first) {
+            Ok(s) => {
+                let mut s: Box<dyn InputSink> = Box::new(s);
+                if let Some(a) = self.area.take() {
+                    s.handle(InputEvent::SetArea(a));
+                }
+                self.inner = Some(s);
+                AVAILABLE.store(true, std::sync::atomic::Ordering::Relaxed);
+                UNAVAILABLE_REASON.lock().unwrap().clear();
+                if !first {
+                    println!("键鼠控制已可用");
+                }
+                return;
+            }
+            Err(e) => {
+                let mut why = format!("{e:#}");
+                if cfg!(target_os = "macos") {
+                    why = format!("没有“辅助功能”权限：请在 系统设置 → 隐私与安全性 → 辅助功能 中允许 rdesk（{why}）");
+                }
+                if first {
+                    eprintln!("键鼠控制暂不可用，收到控制操作时会自动重试：{why}");
+                }
+                *UNAVAILABLE_REASON.lock().unwrap() = why;
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        if first {
+            *UNAVAILABLE_REASON.lock().unwrap() = "本平台不支持键鼠注入".into();
+        }
     }
-    Box::new(LogSink)
+}
+
+impl InputSink for Retry {
+    fn handle(&mut self, ev: InputEvent) {
+        if self.inner.is_none() {
+            if let InputEvent::SetArea(a) = ev {
+                self.area = Some(a);
+                return;
+            }
+            let due = self.last_try.map(|t| t.elapsed() >= std::time::Duration::from_secs(3)).unwrap_or(true);
+            if due {
+                self.try_open();
+            }
+        }
+        match &mut self.inner {
+            Some(s) => s.handle(ev),
+            // 原因已记录并显示在本机状态页；鼠标移动很频繁，这里不逐条打印
+            None => {}
+        }
+    }
 }
 
 #[cfg(test)]

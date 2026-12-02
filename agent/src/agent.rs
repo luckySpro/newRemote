@@ -309,6 +309,7 @@ async fn session(
     let mut approved = cfg.access == Access::Auto;
     let mut pending = false;
     let mut ask_gen = 0u64;
+    let mut input_notice: Option<Instant> = None;
     let (ask_tx, mut ask_rx) = mpsc::unbounded_channel::<(u64, Option<bool>)>();
     let kick = |msg: &str| Message::Text(serde_json::json!({"type": "kick_viewers", "msg": msg}).to_string());
 
@@ -457,7 +458,17 @@ async fn session(
                         };
                         if let Err(e) = sink.send(Message::Text(reply.to_string())).await { break Err(e.into()); }
                     }
-                    Some(_) => {
+                    Some(t) => {
+                        // 键鼠注入不可用（典型：macOS 未授予“辅助功能”权限）时提示控制端，每 10 秒最多一次
+                        if matches!(t, "mouse_down" | "key_down" | "wheel" | "type_text")
+                            && !input::AVAILABLE.load(Ordering::Relaxed)
+                            && input_notice.map(|x: Instant| x.elapsed() > Duration::from_secs(10)).unwrap_or(true)
+                        {
+                            input_notice = Some(Instant::now());
+                            let why = input::UNAVAILABLE_REASON.lock().unwrap().clone();
+                            let msg = serde_json::json!({"type": "input_unavailable", "msg": format!("被控端无法执行键鼠操作：{why}")});
+                            if let Err(e) = sink.send(Message::Text(msg.to_string())).await { break Err(e.into()); }
+                        }
                         if let Ok(ev) = serde_json::from_value::<input::InputEvent>(v) {
                             let _ = input_tx.send(ev);
                         }
