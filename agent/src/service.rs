@@ -161,8 +161,15 @@ pub fn install(run_args: &[String]) -> Result<()> {
 
     #[cfg(windows)]
     {
-        let quoted: Vec<String> = args.iter().map(|a| format!("\\\"{}\\\"", a)).collect();
-        let tr = format!("\\\"{}\\\" {} --background", exe.display(), quoted.join(" "));
+        // Rust 的 Command 会按 Windows 规则自动给参数加引号/转义，这里写普通双引号即可；
+        // 若手写 \" ，schtasks 收到的 /TR 会带上字面量反斜杠，计划任务启动失败。
+        let quoted: Vec<String> = args.iter().map(|a| format!("\"{}\"", a.replace('"', ""))).collect();
+        let tr = format!("\"{}\" {} --background", exe.display(), quoted.join(" "));
+        anyhow::ensure!(
+            tr.chars().count() <= 261,
+            "启动命令过长（{} 字符，schtasks 上限 261）：请缩短 --server/--name 等参数",
+            tr.chars().count()
+        );
         let _ = Command::new("schtasks").args(["/End", "/TN", LABEL]).output();
         run(Command::new("schtasks").args(["/Create", "/TN", LABEL, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F", "/TR"]).arg(&tr))?;
         run(Command::new("schtasks").args(["/Run", "/TN", LABEL]))?;
@@ -217,11 +224,27 @@ pub fn open_console(server: &str) -> Result<()> {
 /// Windows 后台模式：脱离控制台窗口，输出写入日志文件。
 #[cfg(windows)]
 pub fn detach_console() {
+    use std::os::windows::io::IntoRawHandle;
     extern "system" {
         fn FreeConsole() -> i32;
+        fn SetStdHandle(n: u32, h: *mut core::ffi::c_void) -> i32;
     }
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
     unsafe {
         FreeConsole();
+    }
+    // 标准库每次写 stdout/stderr 都会重新取标准句柄，替换后 println!/eprintln! 即写入日志
+    let path = log_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let open = || std::fs::OpenOptions::new().create(true).append(true).open(&path);
+    if let (Ok(out), Ok(err)) = (open(), open()) {
+        unsafe {
+            SetStdHandle(STD_OUTPUT_HANDLE, out.into_raw_handle() as _);
+            SetStdHandle(STD_ERROR_HANDLE, err.into_raw_handle() as _);
+        }
     }
 }
 
