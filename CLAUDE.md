@@ -1,0 +1,73 @@
+# CLAUDE.md — rdesk（newRemote）项目上下文
+
+面向企业客户 + 自用的**跨平台远程管理工具**：管理分散在全球的终端（远程桌面、远程终端），单文件部署、服务化运行。
+与用户沟通使用**中文**；代码注释、界面文案也用中文。
+
+## 关键决策（已确认，勿推翻）
+
+| 决策 | 原因 |
+|---|---|
+| 自研，不 fork RustDesk / MeshCentral | RustDesk 为 AGPL，对企业客户交付需开源；MeshCentral 难单文件化、Mac 体验弱。开源项目**只参考思路，不复制代码** |
+| 服务端 Go，**零第三方依赖**，单二进制 | 单文件部署；WebSocket（`ws.go`）、STUN/TURN（`turn.go`）都是标准库自研 |
+| 客户端 Rust，单二进制 | 屏幕采集/编码/输入贴近系统 API，无 GC 停顿 |
+| 传输 WebRTC（str0m）+ H.264（OpenH264 软编），JPEG over WebSocket 兜底 | 浏览器原生支持、P2P、省流量；屏幕内容编码静止时接近 0 kbps |
+| Linux 采集用 x11rb（纯 Rust X11），**不用 xcap 的 Linux 后端** | xcap 依赖 PipeWire 系统库，会破坏“单文件可运行” |
+| 一个客户端两种角色 | 既能被远程（Agent），也能远程别人（`console` 打开控制台，后续内置本机控制台） |
+| 去中心化：“弱中心化” | 多个可自建轻量碰头节点 + 客户端可兼任超级节点；信任靠密码学（账号根密钥 + 设备证书），服务器只做介绍人 |
+| 账号丢失 | 提供可选“账号托管”（由管理节点备份） |
+| 企业集中管控 | 可选的“管理节点”组件；个人用户无服务器也能用 |
+| 发现层顺序 | 局域网 mDNS → Tailscale/Headscale/ZeroTier 等虚拟内网（作为网络载体，发现后仍须校验我方设备证书）→ 自有碰头节点 → DHT 兜底。Syncthing 不适合作载体，仅借鉴其全局发现思路 |
+
+## 目录
+
+```
+server/            Go 服务端（设备中心、API、信令、STUN/TURN、登录）
+  main.go          Hub、/ws/agent、/ws/view、/api/*、命令行参数
+  ws.go            标准库 WebSocket（RFC 6455）
+  turn.go          STUN/TURN（RFC 5389/5766）：临时凭证、中继端口范围
+  auth.go          登录页会话（HMAC 签名 HttpOnly Cookie）、失败限速
+  web/             内嵌管理后台：index.html（桌面/终端/触控/键盘）、login.html、vendor/xterm.js
+agent/             Rust 客户端
+  src/main.rs      子命令 run/install/uninstall/console/version、会话循环、能力探测
+  src/webrtc.rs    str0m 会话、多网卡 host 候选、STUN srflx、OpenH264 编码线程
+  src/capture/     采集：Win/Mac=xcap，Linux=x11rb；无桌面→仅 Shell；RDESK_TEST_PATTERN=1 测试图案
+  src/input/       键鼠：enigo（Linux 走 x11rb+XTest）
+  src/shell.rs     portable-pty 远程终端
+  src/service.rs   开机自启：Linux systemd（root=系统服务/普通用户=用户服务）、macOS LaunchAgent、Windows 登录计划任务
+.github/workflows/build.yml   CI：服务端 5 平台、客户端 win-x64/linux-x64,arm64/mac-arm64,x64；v* 标签发 Release
+*.command          macOS 双击脚本：run（本地全套）、run-cloud（本机 Agent 连云端）、build、deploy（SSH 部署）
+```
+
+## 消息协议（经服务端 WebSocket 转发，服务端不解析业务内容）
+
+- Agent 连接：`/ws/agent?token&id&name&os&arch&desktop=0|1&shell=1&ver`；服务端回 `hello{stun_port}`
+- 查看端 → Agent：`webrtc_offer{sid,offer}`、`start`（JPEG 兜底）、`mouse_move{x,y 归一化}`、`mouse_down/up{button}`、`wheel{dx,dy}`、`key_down/up{key}`、`shell_open/input/resize/close{sid}`
+- Agent → 查看端：`webrtc_answer|webrtc_error{sid}`、`shell_data{sid,data(base64)}`、`shell_exit`；二进制帧 = JPEG
+- 服务端 → 查看端：`agent_reconnected`；最后一个查看者离开 → 向 Agent 发 `stop`
+
+## 当前状态（2026-12-02）
+
+已在真实环境验证：
+- macOS 本机 Agent：抓屏、键鼠、WebRTC 局域网 15fps
+- 云端（AWS 美东 Debian x86_64）部署服务端；手机 5G 经 TURN 中继访问 Mac，15fps
+- Linux（Xvfb）桌面采集 + WebRTC；无桌面 Linux 远程终端；手机触控手势（无头浏览器模拟）
+
+**未验证**：Windows Agent（等 CI 首次编译）、macOS 上新版 service/x11rb 改动的编译、`install` 子命令（需真实 systemd/launchd/Windows）、Safari/Firefox 与复杂 NAT 下的自研 TURN。
+
+## 路线图（按顺序）
+
+1. ⏳ CI 全平台编译通过，修 Windows 编译问题
+2. 账号与设备身份：账号根密钥（助记词/Passkey 备份）+ 设备证书签名、设备间互验、撤销同步
+3. 客户端一体化：Agent 内置本机控制台（localhost）+ 局域网 mDNS 发现
+4. 网络提供者：Tailscale 本地 API 列出 tailnet 节点 → 固定端口握手探测是否装有客户端 → 直连
+5. 多碰头节点（节点间同步在线表）+ 中继迁入 Rust 使客户端可当超级节点 + DHT 兜底
+6. 体验：HTTPS/自动证书、VideoToolbox/Media Foundation 硬件编码、30fps 与静止降帧、AV1/VP9 协商、中文输入（剪贴板粘贴）、文件传输、审计录屏
+
+## 开发约定
+
+- 服务端保持**零第三方依赖**（`go.mod` 无 require）；需要库时先评估能否标准库实现
+- 改动后：`cd server && go vet ./... && go build`；`cd agent && cargo build --release`
+- 端到端测试：本地起服务端 + Agent（可用 `RDESK_TEST_PATTERN=1` 或 Xvfb），用 Playwright + Chrome 无头验证（`?relay` 强制中继、`?jpeg` 强制兜底）
+- 管理后台网页内嵌进服务端二进制：改了 `server/web/` 必须重新编译服务端
+- **不要提交**：`logs/`（含云端凭证）、`deploy/`、`*.pem`、构建产物（见 `.gitignore`）
+- 服务端启动参数：`-agent-token -admin-pass -public-ip -turn-port(3478) -relay-ports(49160-49200) -no-auth(仅测试)`；云防火墙放行 TCP 8080、UDP 3478、UDP 49160-49200

@@ -1,0 +1,95 @@
+name: build
+
+# 推送到任意分支：编译全部平台并上传构建产物
+# 推送 v* 标签（如 v0.2.0）：额外创建 GitHub Release 并附上所有文件
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  server:
+    name: server ${{ matrix.goos }}-${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.24' }
+      - name: vet
+        working-directory: server
+        run: go vet ./...
+      - name: build
+        working-directory: server
+        env: { GOOS: '${{ matrix.goos }}', GOARCH: '${{ matrix.goarch }}', CGO_ENABLED: '0' }
+        run: |
+          ext=""; [ "$GOOS" = windows ] && ext=".exe"
+          mkdir -p ../dist
+          go build -trimpath -ldflags="-s -w" -o "../dist/rdesk-server-$GOOS-$GOARCH$ext" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rdesk-server-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+
+  agent:
+    name: agent ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-amd64, os: windows-latest,   target: x86_64-pc-windows-msvc,    ext: .exe }
+          - { name: linux-amd64,   os: ubuntu-22.04,     target: x86_64-unknown-linux-gnu,  ext: '' }
+          - { name: linux-arm64,   os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, ext: '' }
+          - { name: darwin-arm64,  os: macos-14,         target: aarch64-apple-darwin,      ext: '' }
+          - { name: darwin-amd64,  os: macos-14,         target: x86_64-apple-darwin,       ext: '' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: '${{ matrix.target }}' }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: agent }
+      - name: build
+        working-directory: agent
+        shell: bash
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: smoke test
+        if: matrix.name != 'darwin-amd64'
+        working-directory: agent
+        shell: bash
+        run: ./target/${{ matrix.target }}/release/rdesk-agent${{ matrix.ext }} version
+      - name: package
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp agent/target/${{ matrix.target }}/release/rdesk-agent${{ matrix.ext }} dist/rdesk-agent-${{ matrix.name }}${{ matrix.ext }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rdesk-agent-${{ matrix.name }}
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [server, agent]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - run: cd dist && sha256sum * > SHA256SUMS.txt && ls -la
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

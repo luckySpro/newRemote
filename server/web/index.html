@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rdesk 远程管理</title>
+<link rel="stylesheet" href="/vendor/xterm.css">
+<script src="/vendor/xterm.js"></script>
+<script src="/vendor/addon-fit.js"></script>
+<style>
+  body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f4f5f7; color: #222; }
+  header { background: #1f2937; color: #fff; padding: 12px 20px; font-weight: 600; }
+  main { display: flex; height: calc(100vh - 46px); }
+  #list { width: 260px; background: #fff; border-right: 1px solid #ddd; overflow: auto; flex-shrink: 0; }
+  .dev { padding: 12px 16px; border-bottom: 1px solid #eee; cursor: pointer; }
+  .dev:hover { background: #f0f4ff; }
+  .dev.off { opacity: .5; cursor: default; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .meta { font-size: 12px; color: #777; margin-top: 4px; }
+  #view { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #bar { padding: 8px 12px; background: #fff; border-bottom: 1px solid #ddd; font-size: 14px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .tag { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #e5e7eb; }
+  .tag.rtc { background: #dcfce7; color: #166534; }
+  .tag.jpeg { background: #fef3c7; color: #92400e; }
+  #stage { flex: 1; display: flex; align-items: center; justify-content: center; background: #111; overflow: hidden; }
+  #stage canvas, #stage video { max-width: 100%; max-height: 100%; outline: none; touch-action: none; }
+  #empty { color: #888; }
+  #term { width: 100%; height: 100%; padding: 6px; box-sizing: border-box; }
+  .acts { margin-top: 6px; display: flex; gap: 6px; }
+  .acts button { font-size: 12px; padding: 3px 10px; border: 1px solid #d1d5db; background: #fff; border-radius: 6px; cursor: pointer; }
+  .acts button:hover { background: #eef2ff; }
+  .tag.shell { background: #e0e7ff; color: #3730a3; }
+  #stage canvas, #stage video { transform-origin: 0 0; }
+  .hint { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: rgba(0,0,0,.75); color: #fff; padding: 6px 12px; border-radius: 14px; font-size: 13px; pointer-events: none; transition: opacity .3s; }
+  @media (max-width: 700px) { main { flex-direction: column; } #list { width: auto; max-height: 30vh; } }
+</style>
+</head>
+<body>
+<header style="display:flex;justify-content:space-between;align-items:center">rdesk 远程管理 · PoC<a href="#" id="logout" style="color:#cbd5e1;font-size:13px;font-weight:normal;text-decoration:none">退出</a></header>
+<main>
+  <div id="list"></div>
+  <div id="view">
+    <div id="bar"><span id="title">未连接</span><span id="mode" class="tag" hidden></span><span id="stat"></span><button id="kbd" hidden title="弹出键盘">⌨️ 键盘</button><button id="zoomreset" hidden>1:1</button><button id="close" hidden>断开</button></div>
+    <input id="kin" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="position:fixed;left:-1000px;top:0;opacity:0;width:1px;height:1px">
+    <div id="stage">
+      <div id="empty">从左侧选择在线设备</div>
+      <video id="vid" autoplay playsinline muted tabindex="0" hidden></video>
+      <canvas id="cv" tabindex="0" hidden></canvas>
+      <div id="term" hidden></div>
+    </div>
+  </div>
+</main>
+<script>
+if (location.username) location.replace(location.origin + location.pathname);
+const $ = s => document.querySelector(s);
+const cv = $('#cv'), ctx = cv.getContext('2d'), vid = $('#vid');
+let ws = null, pc = null, sid = '', mode = '', frames = 0, fallbackTimer = null;
+
+async function refresh() {
+  const res = await fetch('/api/devices');
+  if (res.status === 401) return location.replace('/login.html');
+  const devs = await res.json();
+  const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const OS = { macos: 'macOS', windows: 'Windows', linux: 'Linux' };
+  $('#list').innerHTML = devs.map(d => `
+    <div class="dev ${d.online ? '' : 'off'}" data-id="${esc(d.id)}" data-name="${esc(d.name)}">
+      <span class="dot" style="background:${d.online ? '#22c55e' : '#9ca3af'}"></span>${esc(d.name || d.id)}
+      <div class="meta">${OS[d.os] || esc(d.os)}${d.arch ? ' ' + esc(d.arch) : ''} · ${d.online ? '在线' : '离线'}${d.viewers ? ' · ' + d.viewers + ' 人查看' : ''}${d.online && !d.desktop ? ' · 无桌面' : ''}</div>
+      ${d.online ? `<div class="acts">${d.desktop ? '<button data-k="desktop">🖥 桌面</button>' : ''}${d.shell ? '<button data-k="shell">⌨ 终端</button>' : ''}</div>` : ''}
+    </div>`).join('') || '<div class="dev off">暂无设备</div>';
+  document.querySelectorAll('.dev .acts button').forEach(b => {
+    const el = b.closest('.dev');
+    b.onclick = e => { e.stopPropagation(); connect(el.dataset.id, el.dataset.name, b.dataset.k); };
+  });
+}
+
+function setMode(m) {
+  mode = m;
+  $('#mode').hidden = !m;
+  $('#mode').className = 'tag ' + ({ webrtc: 'rtc', jpeg: 'jpeg', shell: 'shell' }[m] || '');
+  $('#mode').textContent = { webrtc: 'WebRTC · H.264', jpeg: 'JPEG 兜底', shell: '远程终端' }[m] || '';
+  vid.hidden = m !== 'webrtc';
+  cv.hidden = m !== 'jpeg';
+  $('#term').hidden = m !== 'shell';
+  $('#empty').hidden = !!m;
+}
+
+function wsSend(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+
+function fallbackToJpeg(reason) {
+  if (mode === 'jpeg') return;
+  console.warn('WebRTC 不可用，回退 JPEG：', reason);
+  clearTimeout(fallbackTimer);
+  if (pc) { pc.close(); pc = null; }
+  wsSend({ type: 'start' });
+  setMode('jpeg');
+}
+
+async function startWebRTC() {
+  if (!window.RTCPeerConnection) return fallbackToJpeg('浏览器不支持 WebRTC');
+  sid = Math.random().toString(36).slice(2);
+  const ice = await (await fetch('/api/ice')).json().catch(() => ({ iceServers: [] }));
+  // ?relay 强制走 TURN 中继，用于测试跨网络场景
+  const forceRelay = new URLSearchParams(location.search).has('relay');
+  pc = new RTCPeerConnection({ iceServers: ice.iceServers, iceTransportPolicy: forceRelay ? 'relay' : 'all' });
+  pc.addTransceiver('video', { direction: 'recvonly' });
+  pc.ontrack = e => {
+    vid.srcObject = e.streams[0] || new MediaStream([e.track]);
+    vid.play().catch(() => {});
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc && ['failed'].includes(pc.connectionState)) fallbackToJpeg('连接失败');
+  };
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  // 等候选收集完成（最多 2 秒），一次性发送，免去 trickle ICE
+  await new Promise(r => {
+    if (pc.iceGatheringState === 'complete') return r();
+    pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && r());
+    setTimeout(r, 2000);
+  });
+  wsSend({ type: 'webrtc_offer', sid, offer: pc.localDescription });
+  // 8 秒内没有画面就回退
+  fallbackTimer = setTimeout(() => { if (!vid.videoWidth) fallbackToJpeg('8 秒内无视频'); }, 8000);
+}
+
+// ===== 远程终端 =====
+let term = null, fit = null, shellSid = '';
+const b64enc = str => { const b = new TextEncoder().encode(str); let s = ''; for (const x of b) s += String.fromCharCode(x); return btoa(s); };
+const b64dec = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+function startShell() {
+  setMode('shell');
+  shellSid = Math.random().toString(36).slice(2);
+  term = new Terminal({ cursorBlink: true, fontSize: isTouch ? 12 : 14, fontFamily: 'Menlo, Consolas, "DejaVu Sans Mono", monospace', theme: { background: '#111111' } });
+  fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open($('#term'));
+  fit.fit();
+  term.focus();
+  term.onData(d => wsSend({ type: 'shell_input', sid: shellSid, data: b64enc(d) }));
+  term.onResize(({ cols, rows }) => wsSend({ type: 'shell_resize', sid: shellSid, cols, rows }));
+  wsSend({ type: 'shell_open', sid: shellSid, cols: term.cols, rows: term.rows });
+}
+function stopShell() {
+  if (shellSid) wsSend({ type: 'shell_close', sid: shellSid });
+  if (term) { term.dispose(); term = null; }
+  shellSid = '';
+}
+window.addEventListener('resize', () => { if (fit && term) fit.fit(); });
+
+function connect(id, name, kind = 'desktop') {
+  disconnect();
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws/view?id=${encodeURIComponent(id)}`);
+  ws.binaryType = 'blob';
+  $('#title').textContent = '连接中：' + (name || id);
+  ws.onopen = () => {
+    $('#title').textContent = '已连接：' + (name || id);
+    $('#close').hidden = false;
+    if (kind === 'shell') { $('#kbd').hidden = true; return startShell(); }
+    $('#kbd').hidden = !isTouch;
+    zoom = { s: 1, x: 0, y: 0 }; applyZoom();
+    const forceJpeg = new URLSearchParams(location.search).has('jpeg');
+    forceJpeg ? fallbackToJpeg('URL 指定 ?jpeg') : startWebRTC().catch(e => fallbackToJpeg(e));
+  };
+  ws.onmessage = async ev => {
+    if (typeof ev.data === 'string') {
+      const m = JSON.parse(ev.data);
+      if (m.type === 'error') alert(m.msg);
+      else if (m.type === 'shell_data' && m.sid === shellSid && term) term.write(b64dec(m.data));
+      else if (m.type === 'shell_exit' && m.sid === shellSid && term) term.write('\r\n\x1b[90m[会话已结束]\x1b[0m\r\n');
+      else if (m.type === 'agent_reconnected' && mode === 'shell') { term && term.write('\r\n\x1b[90m[设备已重连，重新打开终端]\x1b[0m\r\n'); stopShell(); startShell(); }
+      else if (m.type === 'webrtc_answer' && m.sid === sid && pc) {
+        await pc.setRemoteDescription(m.answer);
+        setMode('webrtc');
+      } else if (m.type === 'webrtc_error' && m.sid === sid) fallbackToJpeg(m.msg);
+      else if (m.type === 'agent_reconnected') {
+        if (pc) { pc.close(); pc = null; }
+        clearTimeout(fallbackTimer);
+        mode === 'jpeg' ? wsSend({ type: 'start' }) : startWebRTC().catch(e => fallbackToJpeg(e));
+      }
+      return;
+    }
+    if (mode !== 'jpeg') return;
+    const bmp = await createImageBitmap(ev.data);
+    if (cv.width !== bmp.width || cv.height !== bmp.height) { cv.width = bmp.width; cv.height = bmp.height; }
+    ctx.drawImage(bmp, 0, 0); bmp.close();
+    frames++;
+  };
+  ws.onclose = () => { $('#title').textContent = '已断开'; $('#close').hidden = true; $('#kbd').hidden = true; };
+}
+
+function disconnect() {
+  stopShell();
+  clearTimeout(fallbackTimer);
+  if (pc) { pc.close(); pc = null; }
+  if (ws) { ws.close(); ws = null; }
+  vid.srcObject = null;
+  setMode('');
+}
+$('#close').onclick = disconnect;
+$('#logout').onclick = async e => { e.preventDefault(); disconnect(); await fetch('/api/logout', { method: 'POST' }); location.replace('/login.html'); };
+
+// 键鼠输入：两种画面共用，坐标归一化
+function pos(el, e) { const r = el.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }; }
+const BTN = ['left', 'middle', 'right'];
+for (const el of [vid, cv]) {
+  let lastMove = 0;
+  el.addEventListener('mousemove', e => { const t = performance.now(); if (t - lastMove < 16) return; lastMove = t; wsSend({ type: 'mouse_move', ...pos(el, e) }); });
+  el.addEventListener('mousedown', e => { el.focus(); wsSend({ type: 'mouse_move', ...pos(el, e) }); wsSend({ type: 'mouse_down', button: BTN[e.button] || 'left' }); e.preventDefault(); });
+  el.addEventListener('mouseup', e => { wsSend({ type: 'mouse_up', button: BTN[e.button] || 'left' }); e.preventDefault(); });
+  el.addEventListener('contextmenu', e => e.preventDefault());
+  el.addEventListener('wheel', e => { wsSend({ type: 'wheel', dx: Math.sign(e.deltaX), dy: Math.sign(e.deltaY) }); e.preventDefault(); }, { passive: false });
+  el.addEventListener('keydown', e => { wsSend({ type: 'key_down', key: e.key, code: e.code }); e.preventDefault(); });
+  el.addEventListener('keyup', e => { wsSend({ type: 'key_up', key: e.key, code: e.code }); e.preventDefault(); });
+}
+
+// ===== 手机触控 =====
+// 单指点按=左键单击；长按=右键；单指拖动=按住左键拖动；
+// 双指上下滑=滚轮；双指捏合=缩放画面，放大后双指拖动=平移；⌨️ 按钮=弹出键盘
+const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+let zoom = { s: 1, x: 0, y: 0 };
+function applyZoom() {
+  for (const el of [vid, cv]) el.style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})`;
+  $('#zoomreset').hidden = zoom.s === 1;
+}
+$('#zoomreset').onclick = () => { zoom = { s: 1, x: 0, y: 0 }; applyZoom(); };
+
+let hintTimer;
+function hint(text) {
+  let h = document.querySelector('.hint');
+  if (!h) { h = document.createElement('div'); h.className = 'hint'; document.body.appendChild(h); }
+  h.textContent = text; h.style.opacity = 1;
+  clearTimeout(hintTimer); hintTimer = setTimeout(() => h.style.opacity = 0, 1200);
+}
+
+for (const el of [vid, cv]) {
+  let t0 = null, longTimer = null, dragging = false, two = null, wheelAcc = 0;
+  const tp = t => pos(el, t);
+  el.addEventListener('touchstart', e => {
+    e.preventDefault();
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      t0 = { x: t.clientX, y: t.clientY, p: tp(t), time: Date.now() };
+      dragging = false;
+      longTimer = setTimeout(() => {      // 长按 = 右键
+        if (!t0 || dragging) return;
+        wsSend({ type: 'mouse_move', ...t0.p });
+        wsSend({ type: 'mouse_down', button: 'right' }); wsSend({ type: 'mouse_up', button: 'right' });
+        navigator.vibrate && navigator.vibrate(30);
+        hint('右键'); t0 = null;
+      }, 550);
+    } else if (e.touches.length === 2) {
+      clearTimeout(longTimer);
+      if (dragging) { wsSend({ type: 'mouse_up', button: 'left' }); dragging = false; }
+      t0 = null;
+      const [a, b] = e.touches;
+      two = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), cx: (a.clientX + b.clientX) / 2, cy: (a.clientY + b.clientY) / 2, s: zoom.s, zx: zoom.x, zy: zoom.y, pinched: false };
+      wheelAcc = 0;
+    }
+  }, { passive: false });
+
+  el.addEventListener('touchmove', e => {
+    e.preventDefault();
+    if (e.touches.length === 1 && t0) {
+      const t = e.touches[0];
+      if (!dragging && Math.hypot(t.clientX - t0.x, t.clientY - t0.y) > 10) {   // 开始拖动
+        clearTimeout(longTimer); dragging = true;
+        wsSend({ type: 'mouse_move', ...t0.p }); wsSend({ type: 'mouse_down', button: 'left' });
+      }
+      if (dragging) wsSend({ type: 'mouse_move', ...tp(t) });
+    } else if (e.touches.length === 2 && two) {
+      const [a, b] = e.touches;
+      const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      const cx = (a.clientX + b.clientX) / 2, cy = (a.clientY + b.clientY) / 2;
+      if (two.pinched || Math.abs(d - two.d) > 25) {           // 捏合缩放
+        two.pinched = true;
+        const s = Math.min(5, Math.max(1, two.s * d / two.d));
+        const base = el.getBoundingClientRect();
+        // 以双指中心为锚点缩放，并跟随平移
+        const ox = base.left - zoom.x, oy = base.top - zoom.y;
+        zoom.s = s;
+        zoom.x = cx - ox - (two.cx - ox - two.zx) * s / two.s;
+        zoom.y = cy - oy - (two.cy - oy - two.zy) * s / two.s;
+        if (s === 1) { zoom.x = 0; zoom.y = 0; }
+        applyZoom();
+      } else if (zoom.s > 1) {                                 // 放大时双指拖动 = 平移
+        zoom.x = two.zx + (cx - two.cx); zoom.y = two.zy + (cy - two.cy); applyZoom();
+      } else {                                                 // 双指上下滑 = 滚轮
+        wheelAcc += (two.lastY ?? cy) - cy; two.lastY = cy;
+        while (Math.abs(wheelAcc) >= 20) {
+          wsSend({ type: 'mouse_move', x: (cx - el.getBoundingClientRect().left) / el.getBoundingClientRect().width, y: (cy - el.getBoundingClientRect().top) / el.getBoundingClientRect().height });
+          wsSend({ type: 'wheel', dx: 0, dy: wheelAcc > 0 ? 1 : -1 });
+          wheelAcc -= Math.sign(wheelAcc) * 20;
+        }
+      }
+    }
+  }, { passive: false });
+
+  el.addEventListener('touchend', e => {
+    e.preventDefault();
+    clearTimeout(longTimer);
+    if (dragging) { wsSend({ type: 'mouse_up', button: 'left' }); dragging = false; }
+    else if (t0 && e.touches.length === 0 && Date.now() - t0.time < 500) {   // 点按 = 左键单击
+      wsSend({ type: 'mouse_move', ...t0.p });
+      wsSend({ type: 'mouse_down', button: 'left' }); wsSend({ type: 'mouse_up', button: 'left' });
+    }
+    t0 = null;
+    if (e.touches.length < 2) two = null;
+  }, { passive: false });
+}
+
+// 虚拟键盘：隐藏输入框接收文字，逐字发送
+const kin = $('#kin');
+$('#kbd').onclick = () => { kin.value = ''; kin.focus(); };
+function tapKey(key) { wsSend({ type: 'key_down', key }); wsSend({ type: 'key_up', key }); }
+kin.addEventListener('beforeinput', e => {
+  e.preventDefault();
+  if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText') for (const ch of e.data || '') tapKey(ch);
+  else if (e.inputType === 'deleteContentBackward') tapKey('Backspace');
+  else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') tapKey('Enter');
+});
+kin.addEventListener('keydown', e => {
+  const special = ['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+  if (special.includes(e.key)) { e.preventDefault(); tapKey(e.key); }
+});
+
+// 帧率统计：WebRTC 读 getStats，JPEG 数帧
+setInterval(async () => {
+  if (mode === 'webrtc' && pc) {
+    const st = await pc.getStats();
+    st.forEach(r => {
+      if (r.type === 'inbound-rtp' && r.kind === 'video') {
+        const kbps = window._lastBytes != null ? Math.round((r.bytesReceived - window._lastBytes) * 8 / 1000) : 0;
+        window._lastBytes = r.bytesReceived;
+        $('#stat').textContent = `${Math.round(r.framesPerSecond || 0)} fps · ${kbps} kbps · ${vid.videoWidth}×${vid.videoHeight}`;
+      }
+    });
+    st.forEach(r => {
+      if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') {
+        const lc = st.get(r.localCandidateId);
+        const path = lc && lc.candidateType === 'relay' ? '中继' : 'P2P 直连';
+        $('#mode').textContent = 'WebRTC · H.264 · ' + path;
+      }
+    });
+  } else {
+    $('#stat').textContent = mode === 'jpeg' ? frames + ' fps' : '';
+    window._lastBytes = null;
+  }
+  frames = 0;
+}, 1000);
+setInterval(refresh, 3000); refresh();
+</script>
+</body>
+</html>

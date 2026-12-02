@@ -1,0 +1,11 @@
+# 构建产物
+agent/target/
+server/rdesk-server
+server/rdesk-server.exe
+dist/
+deploy/
+# 运行日志与凭证（切勿提交）
+logs/
+*.pem
+_to_delete/
+.DS_Store

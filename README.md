@@ -1,0 +1,50 @@
+# rdesk — 跨平台远程管理
+
+全球分散终端的远程管理：**Go 单文件服务端**（零第三方依赖，内置管理后台 + STUN/TURN）+ **Rust 单文件客户端**（被控端 Agent，同时可打开控制台管理其它设备）。
+
+## 能力
+
+| 能力 | macOS | Windows 10/11 | Linux 桌面 | Linux 服务器 |
+|---|---|---|---|---|
+| 远程桌面（WebRTC + H.264，JPEG 兜底） | ✅ 已真机验证 | 🟡 待 CI/真机验证 | ✅ X11（Wayland 需 XWayland） | — |
+| 键鼠控制（含手机触控手势） | ✅ | 🟡 | ✅ XTest | — |
+| 远程终端（PTY） | ✅ | 🟡 ConPTY | ✅ | ✅ |
+| 开机自启 | LaunchAgent | 登录计划任务 | systemd 用户服务 | systemd 系统服务 |
+
+网络：P2P 直连优先 → 内置 TURN 中继兜底；已验证 5G ↔ 美国服务器中继。
+
+## 快速开始
+
+```bash
+# 服务端（云主机）
+./rdesk-server -agent-token <令牌> -admin-pass <密码> -public-ip <公网IP>
+# 防火墙放行：TCP 8080，UDP 3478，UDP 49160-49200
+
+# 客户端：前台运行
+rdesk-agent --server ws://服务器:8080 --token <令牌> --name 前台电脑
+# 客户端：安装为开机自启（Linux 用 root 安装 = 系统服务，适合无桌面服务器）
+rdesk-agent install --server ws://服务器:8080 --token <令牌> --name 前台电脑
+rdesk-agent uninstall
+# 打开管理控制台（远程管理其它设备）
+rdesk-agent console --server ws://服务器:8080
+```
+
+macOS 首次运行需在「系统设置 → 隐私与安全性」授予 **屏幕录制** 和 **辅助功能**（安装后授权给 `~/Library/Application Support/rdesk/rdesk-agent`）。
+
+## 构建
+
+- 推送到 GitHub 后，Actions 自动编译：服务端 5 个平台、客户端 Windows x64 / Linux x64·arm64 / macOS arm64·x64
+- 打 `v*` 标签（如 `git tag v0.2.0 && git push --tags`）自动发布 Release
+- 本地：`cd server && go build`；`cd agent && cargo build --release`
+
+## 目录
+- `server/`：`main.go` 设备中心与 API、`ws.go` WebSocket、`turn.go` STUN/TURN、`auth.go` 登录会话、`web/` 管理后台（含 xterm.js）
+- `agent/src/`：`capture/` 屏幕采集、`input/` 键鼠、`webrtc.rs` 推流、`shell.rs` 远程终端、`service.rs` 安装/控制台
+
+## 路线图
+1. ✅ 远程桌面 / 中继 / 登录 / 手机触控 / 多平台 Agent / 远程终端
+2. ⏳ 账号与设备身份（根密钥 + 设备证书，设备间互验）
+3. ⏳ 客户端一体化：本机控制台 + 局域网 mDNS 发现
+4. ⏳ 网络提供者：Tailscale / Headscale / ZeroTier 内网发现与直连
+5. ⏳ 多碰头节点 + 客户端兼任超级节点（中继迁入 Rust）+ DHT 兜底
+6. ⏳ HTTPS、硬件编码、30fps 自适应、中文输入（剪贴板粘贴）、文件传输

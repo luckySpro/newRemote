@@ -1,0 +1,37 @@
+[package]
+name = "rdesk-agent"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+anyhow = "1"
+str0m = "0.26"
+openh264 = "0.9"
+if-addrs = "0.15"
+portable-pty = "0.9"
+base64 = "0.22"
+
+
+
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+xcap = "0.9"
+
+# 键鼠：Linux 上 enigo 默认走纯 Rust 的 x11rb + XTest，无系统库依赖
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+enigo = "0.6"
+
+# Linux 采集：纯 Rust X11 协议，避免 PipeWire 等系统库依赖，保证单文件可运行
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
