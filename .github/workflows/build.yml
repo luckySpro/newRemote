@@ -2,7 +2,7 @@ name: build
 
 # 推送到任意分支：编译全部平台并上传构建产物
 # 推送 v* 标签（如 v0.2.0）：额外创建 GitHub Release 并附上所有文件
-# 桌面安装包（rdesk-desktop-*）：macOS .dmg、Windows 安装程序、Linux .deb/.AppImage，版本号取 agent/Cargo.toml
+# 桌面 App 安装包（rdesk-desktop-*，Tauri）：macOS .dmg、Windows 安装程序、Linux .deb/.AppImage，版本号取 agent/Cargo.toml
 on:
   push:
     branches: ['**']
@@ -117,7 +117,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: '${{ matrix.target }}' }
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: agent }
+        with: { workspaces: "agent\napp/src-tauri" }
       - name: build
         working-directory: agent
         shell: bash
@@ -137,59 +137,41 @@ jobs:
           name: rdesk-agent-${{ matrix.name }}
           path: dist/*
 
-      # ---- 桌面安装包 ----
-      - name: desktop version
-        shell: bash
-        run: echo "RDESK_VERSION=$(grep -m1 '^version' agent/Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
-      - name: desktop package (linux .deb / .AppImage)
-        if: startsWith(matrix.name, 'linux-')
-        shell: bash
-        run: packaging/linux/build.sh agent/target/${{ matrix.target }}/release/rdesk-agent ${{ matrix.name == 'linux-amd64' && 'amd64' || 'arm64' }} "$RDESK_VERSION" desktop
-      - name: desktop package (macOS .dmg)
-        if: startsWith(matrix.name, 'darwin-')
-        shell: bash
-        run: packaging/macos/build-dmg.sh agent/target/${{ matrix.target }}/release/rdesk-agent ${{ matrix.name == 'darwin-arm64' && 'arm64' || 'amd64' }} "$RDESK_VERSION" desktop
-      - name: desktop package (windows programs for installer)
-        if: matrix.name == 'windows-amd64'
+      # ---- 桌面 App（Tauri，app/）：rdesk-agent 作为随包程序装在一起 ----
+      - name: desktop app
         shell: bash
         run: |
-          mkdir -p winbin
-          cp agent/target/${{ matrix.target }}/release/rdesk-agent.exe agent/target/${{ matrix.target }}/release/rdesk-desktop.exe winbin/
+          ver=$(grep -m1 '^version' agent/Cargo.toml | cut -d'"' -f2)
+          appver=$(grep -m1 '^version' app/src-tauri/Cargo.toml | cut -d'"' -f2)
+          if [ "$ver" != "$appver" ]; then echo "app/src-tauri/Cargo.toml 版本 $appver 与 agent 版本 $ver 不一致"; exit 1; fi
+          case "${{ matrix.name }}" in
+            linux-*)   sudo apt-get update -qq && sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
+                       bundles=deb,appimage ;;
+            darwin-*)  bundles=dmg ;;
+            windows-*) bundles=nsis ;;
+          esac
+          mkdir -p app/src-tauri/binaries
+          cp agent/target/${{ matrix.target }}/release/rdesk-agent${{ matrix.ext }} app/src-tauri/binaries/rdesk-agent-${{ matrix.target }}${{ matrix.ext }}
+          cd app
+          npx -y @tauri-apps/cli@2.13.0 build --target ${{ matrix.target }} --bundles $bundles
+          b=src-tauri/target/${{ matrix.target }}/release/bundle
+          mkdir -p ../desktop
+          case "${{ matrix.name }}" in
+            linux-amd64)   cp $b/deb/*.deb ../desktop/rdesk-desktop-linux-amd64.deb; cp $b/appimage/*.AppImage ../desktop/rdesk-desktop-linux-x86_64.AppImage ;;
+            linux-arm64)   cp $b/deb/*.deb ../desktop/rdesk-desktop-linux-arm64.deb; cp $b/appimage/*.AppImage ../desktop/rdesk-desktop-linux-aarch64.AppImage ;;
+            darwin-arm64)  cp $b/dmg/*.dmg ../desktop/rdesk-desktop-macos-arm64.dmg ;;
+            darwin-amd64)  cp $b/dmg/*.dmg ../desktop/rdesk-desktop-macos-x64.dmg ;;
+            windows-amd64) cp $b/nsis/*.exe ../desktop/rdesk-desktop-windows-x64-setup.exe ;;
+          esac
+          ls -la ../desktop
       - uses: actions/upload-artifact@v4
-        if: matrix.name != 'windows-amd64'
         with:
           name: rdesk-desktop-${{ matrix.name }}
-          path: desktop/*
-      # Windows 安装程序在 Linux 上用 NSIS 生成（见 installer-windows）；这份程序只给它用，不进 Release
-      - uses: actions/upload-artifact@v4
-        if: matrix.name == 'windows-amd64'
-        with:
-          name: winbin-${{ matrix.name }}
-          path: winbin/*
-
-  # Windows 桌面安装程序（NSIS，按当前用户安装，不需要管理员权限）
-  installer-windows:
-    needs: agent
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: winbin-windows-amd64, path: winbin }
-      - name: build installer
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq nsis
-          ver=$(grep -m1 '^version' agent/Cargo.toml | cut -d'"' -f2)
-          mkdir -p desktop
-          makensis -V2 -DVERSION="$ver" -DSRC="$PWD/winbin" -DOUTFILE="$PWD/desktop/rdesk-desktop-windows-x64-setup.exe" packaging/windows/rdesk.nsi
-          ls -la desktop
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rdesk-desktop-windows-amd64
           path: desktop/*
 
   release:
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'v'))
-    needs: [server-go, server, agent, installer-windows]
+    needs: [server-go, server, agent]
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}

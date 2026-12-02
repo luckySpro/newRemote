@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "窗口里加载的都是本机 rdesk-agent 页面或服务器管理后台（远程网页），不开放任何 Tauri 接口",
+  "windows": [],
+  "permissions": []
+}
