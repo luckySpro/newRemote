@@ -1,24 +1,35 @@
-//! rdesk 桌面 App（Tauri）：
-//! - 启动随包安装的 rdesk-agent（`desktop --no-open`，后台运行，本机可被远程），主窗口显示本机页面
+//! rdesk 桌面 App（Tauri）：一个窗口，左侧导航切换两个页面
+//! - 本机：随包安装的 rdesk-agent（`desktop --no-open`，后台运行，本机可被远程）提供的本机页面
 //!   http://127.0.0.1:47800/（设备 ID、服务器设置、谁在控制本机、断开、开机自启）；
-//! - “远程管理”窗口打开服务器的管理后台：设备列表、远程桌面、远程终端、文件传输（作为管理端控制其它终端）；
-//! - 关闭主窗口只是隐藏，托盘/菜单栏图标可再次打开；“退出 rdesk”同时结束后台 rdesk-agent。
-//! 窗口里加载的都是网页（本机 Agent 或服务器），不开放任何 Tauri 接口给网页。
+//! - 远程管理：服务器的管理后台（设备列表、远程桌面、远程终端、文件传输），作为管理端控制其它终端。
+//! 两个页面是同一窗口里的两个子 WebView，切换时互不重载（远程会话不中断）。
+//! 关闭窗口只是隐藏，托盘/菜单栏图标可再次打开；“退出”同时结束后台 rdesk-agent。
+//! 页面里都是网页（本机 Agent、服务器、App 自带的导航栏），不开放任何 Tauri 接口：
+//! 导航栏点击会导航到 https://rdesk.app/<动作>，由 App 拦截处理。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::webview::{DownloadEvent, NewWindowResponse};
-use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::webview::{DownloadEvent, NewWindowResponse, WebviewBuilder};
+use tauri::window::WindowBuilder;
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, RunEvent, Url, WebviewUrl, WindowEvent};
 
 const PORT: u16 = 47800;
 const LOCAL: &str = "http://127.0.0.1:47800/";
-/// 本机页面据此识别自己运行在 App 里（隐藏网页里的“退出”，管理后台改为在 App 窗口打开）
+/// 本机页面据此识别自己运行在 App 里（隐藏网页里的“退出”等）
 const UA_MARK: &str = "rdesk-app";
+/// 左侧导航栏宽度（逻辑像素）
+const RAIL: f64 = 76.0;
+/// 导航栏的动作地址（被拦截，不会真的访问）
+const ACTION_HOST: &str = "rdesk.app";
+
+/// 当前显示的页面："local" 或 "console"
+struct Active(Mutex<&'static str>);
 
 fn agent_path() -> std::path::PathBuf {
     let exe = std::env::current_exe().unwrap_or_default();
@@ -36,7 +47,6 @@ fn start_agent() {
     }
     match cmd.spawn() {
         Ok(mut c) => {
-            // 前台进程把自己放到后台后很快退出，回收它
             std::thread::spawn(move || {
                 let _ = c.wait();
             });
@@ -45,8 +55,8 @@ fn start_agent() {
     }
 }
 
-/// 向本机 rdesk-agent 发一个 HTTP 请求，返回响应体
-fn local_http(method: &str, path: &str) -> Option<String> {
+/// 向本机 rdesk-agent 发一个 HTTP 请求，返回（状态码, 响应体）
+fn local_http(method: &str, path: &str) -> Option<(u16, String)> {
     let mut s = TcpStream::connect_timeout(&([127, 0, 0, 1], PORT).into(), Duration::from_secs(1)).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
     let req = format!(
@@ -55,13 +65,39 @@ fn local_http(method: &str, path: &str) -> Option<String> {
     s.write_all(req.as_bytes()).ok()?;
     let mut out = String::new();
     s.read_to_string(&mut out).ok()?;
-    out.split_once("\r\n\r\n").map(|(_, b)| b.to_string())
+    let code = out.split_whitespace().nth(1)?.parse().ok()?;
+    out.split_once("\r\n\r\n").map(|(_, b)| (code, b.to_string()))
+}
+
+fn json_str(body: &str, key: &str) -> Option<String> {
+    Some(body.split(&format!("\"{key}\":\"")).nth(1)?.split('"').next()?.to_string())
+}
+
+/// 确保本机运行的是随本 App 安装的同版本 rdesk-agent：
+/// 旧版本的桌面后台（升级前启动的）先让它退出，再启动新的。
+fn ensure_agent() {
+    if let Some((200, body)) = local_http("GET", "/status.json") {
+        let ver = json_str(&body, "version").unwrap_or_default();
+        if ver == env!("CARGO_PKG_VERSION") {
+            return;
+        }
+        // 只有桌面模式的后台支持 /quit；install 安装的服务会回 404，保持不动
+        if matches!(local_http("POST", "/quit"), Some((200, _))) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && local_http("GET", "/status.json").is_some() {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        } else {
+            return;
+        }
+    }
+    start_agent();
 }
 
 /// 服务器管理后台地址（由本机设置里的 ws(s):// 服务器地址换成 http(s)://）
 fn console_url() -> Option<Url> {
-    let body = local_http("GET", "/config.json")?;
-    let server = body.split("\"server\":\"").nth(1)?.split('"').next()?.to_string();
+    let (_, body) = local_http("GET", "/config.json")?;
+    let server = json_str(&body, "server")?;
     if server.is_empty() {
         return None;
     }
@@ -75,68 +111,7 @@ fn is_local(url: &Url) -> bool {
         || (url.host_str() == Some("127.0.0.1") && url.port() == Some(PORT))
 }
 
-fn show_main(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
-}
-
-/// 打开（或切到）远程管理窗口
-fn open_console(app: &AppHandle, url: Option<Url>) {
-    let app = app.clone();
-    // 在独立线程里创建窗口：可能从导航回调里调用，不能阻塞事件循环
-    std::thread::spawn(move || {
-        let url = match url.or_else(console_url) {
-            Some(u) => u,
-            None => {
-                show_main(&app);
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.eval("alert('请先在“服务器设置”里填写服务器地址')");
-                }
-                return;
-            }
-        };
-        if let Some(w) = app.get_webview_window("console") {
-            if w.url().map(|u| u.origin() != url.origin()).unwrap_or(true) {
-                let _ = w.navigate(url);
-            }
-            let _ = w.show();
-            let _ = w.unminimize();
-            let _ = w.set_focus();
-            return;
-        }
-        let built = WebviewWindowBuilder::new(&app, "console", WebviewUrl::External(url))
-            .title("rdesk 远程管理")
-            .inner_size(1280.0, 820.0)
-            .min_inner_size(720.0, 480.0)
-            .user_agent(&user_agent())
-            .on_download(|_, ev| {
-                if let DownloadEvent::Requested { destination, .. } = ev {
-                    if let Some(dir) = downloads_dir() {
-                        if let Some(name) = destination.file_name().map(|n| n.to_owned()) {
-                            *destination = dir.join(name);
-                        }
-                    }
-                }
-                true
-            })
-            .build();
-        if let Err(e) = built {
-            eprintln!("打开远程管理窗口失败：{e}");
-        }
-    });
-}
-
-fn downloads_dir() -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    let d = std::path::PathBuf::from(home).join("Downloads");
-    d.is_dir().then_some(d)
-}
-
 fn user_agent() -> String {
-    // 保留系统 WebView 的默认 UA 特征，只追加标记
     #[cfg(target_os = "macos")]
     let base = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
     #[cfg(windows)]
@@ -146,48 +121,173 @@ fn user_agent() -> String {
     format!("{base} {UA_MARK}")
 }
 
+fn downloads_dir() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    let d = std::path::PathBuf::from(home).join("Downloads");
+    d.is_dir().then_some(d)
+}
+
+fn show_window(app: &AppHandle) {
+    if let Some(w) = app.get_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// 按窗口大小摆放导航栏和两个页面
+fn layout(app: &AppHandle) {
+    let Some(w) = app.get_window("main") else { return };
+    let (Ok(size), Ok(scale)) = (w.inner_size(), w.scale_factor()) else { return };
+    let size = size.to_logical::<f64>(scale);
+    let content = LogicalSize::new((size.width - RAIL).max(1.0), size.height);
+    if let Some(r) = app.get_webview("rail") {
+        let _ = r.set_position(LogicalPosition::new(0.0, 0.0));
+        let _ = r.set_size(LogicalSize::new(RAIL, size.height));
+    }
+    // 不在前台的页面移到窗口外（而不是 hide）：各平台表现一致，切回来时页面状态原样保留
+    let active = *app.state::<Active>().0.lock().unwrap();
+    for label in ["local", "console"] {
+        if let Some(v) = app.get_webview(label) {
+            let x = if label == active { RAIL } else { -(size.width + 1000.0) };
+            let _ = v.set_position(LogicalPosition::new(x, 0.0));
+            let _ = v.set_size(content);
+        }
+    }
+}
+
+/// 切换到某个页面（"local" / "console"）
+fn switch(app: &AppHandle, to: &'static str, url: Option<Url>) {
+    let app = app.clone();
+    // 在独立线程里执行：可能从导航回调里调用，创建子 WebView 要等主线程
+    std::thread::spawn(move || {
+        if to == "console" {
+            let url = match url.or_else(console_url) {
+                Some(u) => u,
+                None => {
+                    if let Some(v) = app.get_webview("local") {
+                        let _ = v.eval("alert('请先在“服务器设置”里填写服务器地址')");
+                    }
+                    return;
+                }
+            };
+            match app.get_webview("console") {
+                Some(v) => {
+                    if v.url().map(|u| u.origin() != url.origin()).unwrap_or(true) {
+                        let _ = v.navigate(url);
+                    }
+                }
+                None => {
+                    if let Err(e) = add_console(&app, url) {
+                        eprintln!("打开远程管理失败：{e}");
+                        return;
+                    }
+                }
+            }
+        }
+        *app.state::<Active>().0.lock().unwrap() = to;
+        layout(&app);
+        if let Some(v) = app.get_webview(to) {
+            let _ = v.set_focus();
+        }
+        if let Some(r) = app.get_webview("rail") {
+            let _ = r.eval(format!("setActive('{to}')"));
+        }
+        show_window(&app);
+    });
+}
+
+fn add_console(app: &AppHandle, url: Url) -> tauri::Result<()> {
+    let w = app.get_window("main").ok_or(tauri::Error::WindowNotFound)?;
+    let size = w.inner_size()?.to_logical::<f64>(w.scale_factor()?);
+    let b = WebviewBuilder::new("console", WebviewUrl::External(url))
+        .user_agent(&user_agent())
+        .on_download(|_, ev| {
+            if let DownloadEvent::Requested { destination, .. } = ev {
+                if let (Some(dir), Some(name)) = (downloads_dir(), destination.file_name().map(|n| n.to_owned())) {
+                    *destination = dir.join(name);
+                }
+            }
+            true
+        });
+    w.add_child(b, LogicalPosition::new(RAIL, 0.0), LogicalSize::new((size.width - RAIL).max(1.0), size.height))?;
+    Ok(())
+}
+
 fn quit_all(app: &AppHandle) {
     let _ = local_http("POST", "/quit");
     app.exit(0);
 }
 
+/// 导航栏点击：https://rdesk.app/<动作>
+fn rail_action(app: &AppHandle, url: &Url) {
+    match url.path() {
+        "/local" => switch(app, "local", None),
+        "/console" => switch(app, "console", None),
+        "/quit" => quit_all(app),
+        _ => {}
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         // 再次打开 App（双击图标、开始菜单）：只把已有窗口调到前面
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app)))
+        .manage(Active(Mutex::new("local")))
         .setup(|app| {
             // 开机自启时带 --hidden：只在托盘 / 菜单栏运行，不弹窗口
             let hidden = std::env::args().any(|a| a == "--hidden");
             let handle = app.handle().clone();
+            let window = WindowBuilder::new(app, "main")
+                .title("rdesk")
+                .inner_size(1180.0, 780.0)
+                .min_inner_size(640.0, 480.0)
+                .visible(!hidden)
+                .build()?;
+            let size = window.inner_size()?.to_logical::<f64>(window.scale_factor()?);
+
+            let rail_handle = handle.clone();
+            window.add_child(
+                WebviewBuilder::new("rail", WebviewUrl::App("rail.html".into())).on_navigation(move |url| {
+                    if url.host_str() == Some(ACTION_HOST) {
+                        rail_action(&rail_handle, url);
+                        return false;
+                    }
+                    is_local(url)
+                }),
+                LogicalPosition::new(0.0, 0.0),
+                LogicalSize::new(RAIL, size.height),
+            )?;
+
             let nav_handle = handle.clone();
             let new_handle = handle.clone();
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("rdesk")
-                .inner_size(880.0, 760.0)
-                .min_inner_size(420.0, 480.0)
-                .user_agent(&user_agent())
-                .visible(!hidden)
-                // 主窗口只显示本机页面；点到服务器管理后台的链接 → 在“远程管理”窗口打开
-                .on_navigation(move |url| {
-                    if is_local(url) {
-                        return true;
-                    }
-                    if url.scheme() == "http" || url.scheme() == "https" {
-                        open_console(&nav_handle, Some(url.clone()));
-                    }
-                    false
-                })
-                .on_new_window(move |url, _| {
-                    if url.scheme() == "http" || url.scheme() == "https" {
-                        open_console(&new_handle, Some(url));
-                    }
-                    NewWindowResponse::Deny
-                })
-                .build()?;
+            window.add_child(
+                WebviewBuilder::new("local", WebviewUrl::App("index.html".into()))
+                    .user_agent(&user_agent())
+                    // 本机页面里点到服务器管理后台的链接 → 切到“远程管理”
+                    .on_navigation(move |url| {
+                        if is_local(url) {
+                            return true;
+                        }
+                        if url.scheme() == "http" || url.scheme() == "https" {
+                            switch(&nav_handle, "console", Some(url.clone()));
+                        }
+                        false
+                    })
+                    .on_new_window(move |url, _| {
+                        if url.scheme() == "http" || url.scheme() == "https" {
+                            switch(&new_handle, "console", Some(url));
+                        }
+                        NewWindowResponse::Deny
+                    }),
+                LogicalPosition::new(RAIL, 0.0),
+                LogicalSize::new((size.width - RAIL).max(1.0), size.height),
+            )?;
 
             // 托盘 / 菜单栏图标
             let menu = MenuBuilder::new(app)
                 .item(&MenuItemBuilder::with_id("show", "打开 rdesk").build(app)?)
+                .item(&MenuItemBuilder::with_id("local", "本机").build(app)?)
                 .item(&MenuItemBuilder::with_id("console", "远程管理").build(app)?)
                 .separator()
                 .item(&MenuItemBuilder::with_id("quit", "退出 rdesk").build(app)?)
@@ -197,14 +297,15 @@ fn main() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
-                    "show" => show_main(app),
-                    "console" => open_console(app, None),
+                    "show" => show_window(app),
+                    "local" => switch(app, "local", None),
+                    "console" => switch(app, "console", None),
                     "quit" => quit_all(app),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, ev| {
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
-                        show_main(tray.app_handle());
+                        show_window(tray.app_handle());
                     }
                 });
             if let Some(icon) = app.default_window_icon() {
@@ -212,21 +313,21 @@ fn main() {
             }
             tray.build(app)?;
 
-            // 启动后台服务，就绪后主窗口切到本机页面
+            // 启动（或升级后重启）后台服务，就绪后切到本机页面
             std::thread::spawn(move || {
-                start_agent();
+                ensure_agent();
                 let deadline = Instant::now() + Duration::from_secs(20);
                 while Instant::now() < deadline {
                     if local_http("GET", "/status.json").is_some() {
-                        if let Some(w) = handle.get_webview_window("main") {
-                            let _ = w.navigate(Url::parse(LOCAL).unwrap());
+                        if let Some(v) = handle.get_webview("local") {
+                            let _ = v.navigate(Url::parse(LOCAL).unwrap());
                         }
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(300));
                 }
-                if let Some(w) = handle.get_webview_window("main") {
-                    let _ = w.eval(&format!(
+                if let Some(v) = handle.get_webview("local") {
+                    let _ = v.eval(format!(
                         "document.getElementById('t').textContent = '无法启动后台服务 rdesk-agent（{}），请重新安装 rdesk'",
                         agent_path().display().to_string().replace('\\', "\\\\").replace('\'', "\\'")
                     ));
@@ -234,22 +335,22 @@ fn main() {
             });
             Ok(())
         })
-        .on_window_event(|w, ev| {
-            // 关闭主窗口只是隐藏：后台继续运行，本机仍可被远程
-            if let WindowEvent::CloseRequested { api, .. } = ev {
-                if w.label() == "main" {
-                    api.prevent_close();
-                    let _ = w.hide();
-                }
+        .on_window_event(|w, ev| match ev {
+            // 关闭窗口只是隐藏：后台继续运行，本机仍可被远程
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                let _ = w.hide();
             }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => layout(w.app_handle()),
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("启动 rdesk 失败")
         .run(|_app, ev| match ev {
             // macOS：点程序坞图标
             #[cfg(target_os = "macos")]
-            RunEvent::Reopen { .. } => show_main(_app),
-            // 关掉远程管理窗口等情况不退出 App（只有“退出 rdesk”才退出）
+            RunEvent::Reopen { .. } => show_window(_app),
+            // 只有“退出”才退出 App
             RunEvent::ExitRequested { api, code, .. } if code.is_none() => api.prevent_exit(),
             _ => {}
         });
