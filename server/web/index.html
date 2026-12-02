@@ -230,6 +230,7 @@
   #liveSessions .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 0 3px var(--ok-soft); }
   #liveSessions td { font-variant-numeric: tabular-nums; white-space: nowrap; }
   #liveSessions .sig { vertical-align: -2px; margin-right: 4px; }
+  #dispSel { appearance: none; -webkit-appearance: none; padding-right: 10px; max-width: 180px; cursor: pointer; }
   /* 剪贴板与文本输入面板 */
   #clipPanel { position: absolute; top: 56px; right: 12px; z-index: 26; width: 340px; max-width: calc(100vw - 24px); max-height: calc(100% - 68px); overflow-y: auto;
     background: #fff; color: var(--text); border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,.35); font-size: 13px; }
@@ -360,6 +361,7 @@
     <span id="title">未连接</span><span id="mode" hidden></span><span id="stat"></span>
     <span class="spacer"></span>
     <button class="btn" id="netBtn" hidden title="连接信息"><span class="sig" id="netBars"><i></i><i></i><i></i><i></i></span><span class="rt" id="netRtt">—</span></button>
+    <select class="btn" id="dispSel" hidden title="切换显示器"></select>
     <button class="btn" id="clipBtn" hidden title="剪贴板、输入文字、组合键"><svg><use href="#i-clip"/></svg><span class="lbl">剪贴板</span></button>
     <button class="btn" id="kbd" hidden title="弹出键盘"><svg><use href="#i-kbd"/></svg><span class="lbl">键盘</span></button>
     <button class="btn" id="zoomreset" hidden>1:1</button>
@@ -755,6 +757,7 @@ function connect(id, name, kind = 'desktop', domain = '') {
       if (liveOnMessage(m)) return;
       if (m.type === 'error') alert(m.msg);
       else if (m.type === 'clipboard') onRemoteClipboard(m.text);
+      else if (m.type === 'displays') onDisplays(m);
       // 被控端策略为“需确认”：等待对方点允许；允许后重新发起连接
       else if (m.type === 'access_pending') {
         if (curDev.kind === 'shell') { term && term.write('\r\n\x1b[90m[' + (m.msg || '等待对方确认…') + ']\x1b[0m\r\n'); return; }
@@ -797,7 +800,7 @@ function connect(id, name, kind = 'desktop', domain = '') {
   ws.onclose = () => {
     if (ws !== sock) return;   // 已主动断开或已换到别的设备
     $('#title').textContent = (name || id) + '（已断开）';
-    $('#close').hidden = true; $('#kbd').hidden = true; $('#clipBtn').hidden = true; $('#clipPanel').hidden = true;
+    $('#close').hidden = true; $('#kbd').hidden = true; $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true;
     if (mode !== 'shell') { setMode(''); $('#emptyTxt').textContent = kickMsg || '连接已断开'; $('#empty').querySelector('.spin').hidden = true; }
     if (kickMsg) hint(kickMsg);
   };
@@ -810,7 +813,7 @@ function startDesktop() {
 function disconnect() {
   if (mode === 'webrtc' || mode === 'jpeg') wsSend({ type: 'release_all' });
   stopShell();
-  $('#clipBtn').hidden = true; $('#clipPanel').hidden = true;
+  $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true;
   clearTimeout(fallbackTimer);
   if (pc) { pc.close(); pc = null; }
   if (ws) { const w = ws; ws = null; w.close(); }
@@ -987,6 +990,24 @@ kin.addEventListener('keydown', e => {
   const special = ['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
   if (special.includes(e.key)) { e.preventDefault(); tapKey(e.key); }
 });
+
+// ===== 多显示器 =====
+// Agent 在画面开始时发来显示器列表；多于一块时显示切换下拉框
+let displays = { list: [], cur: 0 };
+function onDisplays(m) {
+  if (!Array.isArray(m.list)) return;
+  displays = { list: m.list, cur: m.cur | 0 };
+  const sel = $('#dispSel');
+  sel.innerHTML = m.list.map((d, i) => `<option value="${i}">${i + 1}. ${esc(d.name)}${d.primary ? '（主）' : ''} ${d.w}×${d.h}</option>`).join('');
+  sel.value = String(displays.cur);
+  sel.hidden = m.list.length < 2 || mode === 'shell';
+}
+$('#dispSel').onchange = e => {
+  wsSend({ type: 'select_display', index: Number(e.target.value) });
+  wsSend({ type: 'release_all' });
+  (mode === 'jpeg' ? cv : vid).focus();
+  hint('已切换到显示器 ' + (Number(e.target.value) + 1));
+};
 
 // ===== 剪贴板、文字输入、组合键 =====
 let remoteClip = '';

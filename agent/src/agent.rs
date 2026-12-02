@@ -171,8 +171,17 @@ fn spawn_capture(running: Arc<AtomicBool>, tx: mpsc::Sender<Vec<u8>>, fps: u32, 
             }
         };
         let interval = Duration::from_millis(1000 / fps as u64);
+        let mut cur = capture::selected();
         while running.load(Ordering::Relaxed) {
             let t0 = Instant::now();
+            // 控制端切换了显示器：重新打开采集器
+            if capture::selected() != cur {
+                cur = capture::selected();
+                match capture::open() {
+                    Ok(c) => cap = c,
+                    Err(e) => eprintln!("切换显示器失败：{e:#}"),
+                }
+            }
             match cap.capture() {
                 Ok(img) => {
                     let t_enc = Instant::now();
@@ -329,8 +338,17 @@ async fn session(
                         st.set_connected(true);
                         spawn_capture(flag.clone(), frame_tx.clone(), cfg.fps, cfg.quality, st.clone());
                         streams.push(Stream { sid: "jpeg".into(), stop: flag, stats: st });
+                        let _ = out_tx.send(sync_display(input_tx));
                     }
-                    Some("start") if cfg.desktop => {}
+                    Some("start") if cfg.desktop => { let _ = out_tx.send(sync_display(input_tx)); }
+                    // 多显示器：控制端选择要看的显示器（所有控制端共用同一选择）
+                    Some("select_display") if cfg.desktop => {
+                        let i = v["index"].as_u64().unwrap_or(0) as usize;
+                        if let Some(d) = capture::select(i) {
+                            println!("切换到显示器 {}：{}（{}×{}）", i + 1, d.name, d.w, d.h);
+                        }
+                        let _ = out_tx.send(sync_display(input_tx));
+                    }
                     Some("stop") => {
                         println!("停止推送画面");
                         stop_streams(&mut streams);
@@ -414,6 +432,7 @@ async fn session(
                             Ok(answer) => {
                                 let sid = v["sid"].as_str().unwrap_or("").chars().take(40).collect();
                                 streams.push(Stream { sid, stop, stats: st });
+                                let _ = out_tx.send(sync_display(input_tx));
                                 serde_json::json!({"type": "webrtc_answer", "sid": v["sid"], "answer": answer})
                             }
                             Err(e) => {
@@ -491,6 +510,15 @@ async fn session(
         }
     };
     finish(result, &mut streams, &mut shells, local)
+}
+
+/// 让键鼠坐标对准当前显示器，并返回发给控制端的显示器列表（多于一块时网页显示切换按钮）
+fn sync_display(input_tx: &std::sync::mpsc::Sender<input::InputEvent>) -> String {
+    let list = capture::displays();
+    let cur = capture::selected().min(list.len().saturating_sub(1));
+    let area = list.get(cur).filter(|_| list.len() > 1).map(|d| input::Rect { x: d.x, y: d.y, w: d.w as i32, h: d.h as i32 });
+    let _ = input_tx.send(input::InputEvent::SetArea(area));
+    serde_json::json!({"type": "displays", "list": list, "cur": cur}).to_string()
 }
 
 /// 停止所有画面推送。JPEG 线程以 false 表示停止，WebRTC 以 true 表示停止。
@@ -588,6 +616,9 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
         service::detach_console();
     }
 
+    // Windows：设为按显示器 DPI 感知，采集与鼠标坐标都用物理像素（多显示器、缩放不同时也一致）
+    #[cfg(windows)]
+    let _ = enigo::set_dpi_awareness();
     // 探测桌面：有桌面才提供远程桌面，否则只提供远程 Shell
     match capture::probe() {
         Ok(()) => {

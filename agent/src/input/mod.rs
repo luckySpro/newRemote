@@ -43,6 +43,18 @@ pub enum InputEvent {
     },
     /// 松开所有仍按着的键和鼠标键（控制端失焦、断开时发送，避免修饰键卡住）
     ReleaseAll,
+    /// 切换显示器后更新鼠标坐标映射（Agent 内部使用，不接受控制端发送）；None 表示主显示器
+    #[serde(skip)]
+    SetArea(Option<Rect>),
+}
+
+/// 显示器在键鼠注入坐标空间中的位置（归一化坐标据此换算成绝对坐标）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
 }
 
 pub trait InputSink: Send {
@@ -96,12 +108,14 @@ pub fn code_char(code: &str) -> Option<char> {
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod native {
     use super::*;
-    use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+    #[cfg(not(windows))]
+    use enigo::Coordinate;
+    use enigo::{Axis, Button, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 
     pub struct EnigoSink {
         enigo: Enigo,
-        w: i32,
-        h: i32,
+        main: Rect,
+        area: Rect,
         keys: Vec<Key>,
         buttons: Vec<Button>,
     }
@@ -112,10 +126,11 @@ mod native {
                 .map_err(|e| anyhow::anyhow!("初始化输入失败：{e:?}"))?;
             // enigo 坐标空间（macOS 为逻辑点，与 Retina 像素不同，所以用归一化坐标换算）
             let (w, h) = enigo.main_display().map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            let main = Rect { x: 0, y: 0, w, h };
             Ok(Self {
                 enigo,
-                w,
-                h,
+                main,
+                area: main,
                 keys: Vec::new(),
                 buttons: Vec::new(),
             })
@@ -129,6 +144,47 @@ mod native {
             "back" => Button::Back,
             "forward" => Button::Forward,
             _ => Button::Left,
+        }
+    }
+
+    /// Windows：按整个虚拟桌面（所有显示器）归一化的绝对坐标移动鼠标。
+    /// enigo 的绝对坐标只覆盖主显示器，副显示器上的点会被夹到主显示器边缘。
+    #[cfg(windows)]
+    fn move_virtual(x: i32, y: i32) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE,
+            MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+            SM_YVIRTUALSCREEN,
+        };
+        let (vx, vy, vw, vh) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        let norm = |v: i32, o: i32, size: i32| {
+            (((v - o) as i64 * 65535) / (size - 1).max(1) as i64).clamp(0, 65535) as i32
+        };
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: norm(x, vx, vw),
+                    dy: norm(y, vy, vh),
+                    mouseData: 0,
+                    dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        unsafe {
+            SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
         }
     }
 
@@ -341,11 +397,22 @@ mod native {
     impl InputSink for EnigoSink {
         fn handle(&mut self, ev: InputEvent) {
             let r = match ev {
-                InputEvent::MouseMove { x, y } => self.enigo.move_mouse(
-                    (x.clamp(0.0, 1.0) * (self.w - 1).max(0) as f64).round() as i32,
-                    (y.clamp(0.0, 1.0) * (self.h - 1).max(0) as f64).round() as i32,
-                    Coordinate::Abs,
-                ),
+                InputEvent::MouseMove { x, y } => {
+                    let a = self.area;
+                    let px = a.x + (x.clamp(0.0, 1.0) * (a.w - 1).max(0) as f64).round() as i32;
+                    let py = a.y + (y.clamp(0.0, 1.0) * (a.h - 1).max(0) as f64).round() as i32;
+                    #[cfg(windows)]
+                    {
+                        move_virtual(px, py);
+                        Ok(())
+                    }
+                    #[cfg(not(windows))]
+                    self.enigo.move_mouse(px, py, Coordinate::Abs)
+                }
+                InputEvent::SetArea(area) => {
+                    self.area = area.filter(|a| a.w > 0 && a.h > 0).unwrap_or(self.main);
+                    Ok(())
+                }
                 InputEvent::MouseDown { button: b } => {
                     let b = button(&b);
                     if !self.buttons.contains(&b) {
