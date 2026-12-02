@@ -33,7 +33,7 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"], opti
 [features]
 default = ["agent", "server"]
 # 被控端 Agent：屏幕采集、H.264/JPEG 编码、WebRTC、键鼠、远程 Shell、开机自启
-agent = ["dep:image", "dep:anyhow", "dep:str0m", "dep:openh264", "dep:if-addrs", "dep:portable-pty", "dep:xcap", "dep:enigo", "dep:x11rb", "dep:getrandom"]
+agent = ["dep:image", "dep:anyhow", "dep:str0m", "dep:openh264", "dep:if-addrs", "dep:portable-pty", "dep:xcap", "dep:enigo", "dep:arboard", "dep:x11rb", "dep:getrandom"]
 # 内置服务端：rdesk-agent server ...（设备中心、管理后台、信令、STUN/TURN、登录）
 server = ["dep:axum", "dep:hmac", "dep:sha2", "dep:sha1", "dep:md-5", "dep:subtle", "dep:getrandom", "dep:include_dir", "dep:rustls", "dep:tokio-rustls", "dep:pbkdf2"]
 
@@ -43,6 +43,8 @@ xcap = { version = "0.9", optional = true }
 # 键鼠：Linux 上 enigo 默认走纯 Rust 的 x11rb + XTest，无系统库依赖
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 enigo = { version = "0.6", optional = true }
+# 剪贴板：Linux 上同样走纯 Rust 的 x11rb；关闭 image-data 等默认特性，只同步文本
+arboard = { version = "3", default-features = false, optional = true }
 
 # Linux 采集：纯 Rust X11 协议，避免 PipeWire 等系统库依赖，保证单文件可运行
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -2,7 +2,8 @@
 //! 只在 feature = "agent" 时编译；仅服务端的瘦构建不包含采集/编码/输入相关依赖。
 
 use crate::stats::{self, Local, StreamStats};
-use crate::{capture, input, service, shell, status, webrtc};
+use crate::notify::{self, Access};
+use crate::{capture, clipboard, input, service, shell, status, webrtc};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -23,6 +24,7 @@ struct Config {
     desktop: bool,
     status_port: u16,
     os_version: String,
+    access: Access,
 }
 
 fn parse_args(raw: &[String]) -> Config {
@@ -49,6 +51,7 @@ fn parse_args(raw: &[String]) -> Config {
         desktop: false,
         status_port: status::DEFAULT_PORT,
         os_version: String::new(),
+        access: std::env::var("RDESK_ACCESS").ok().and_then(|v| Access::parse(&v)).unwrap_or(Access::Auto),
     };
     while let Some(a) = args.next() {
         if a == "--background" {
@@ -68,6 +71,12 @@ fn parse_args(raw: &[String]) -> Config {
             "--bitrate" => c.bitrate_kbps = v.parse().unwrap_or(2500).clamp(200, 20000),
             "--quality" => c.quality = v.parse().unwrap_or(60).clamp(10, 95),
             "--status-port" => c.status_port = v.parse().unwrap_or(status::DEFAULT_PORT),
+            "--access" => {
+                c.access = Access::parse(&v).unwrap_or_else(|| {
+                    eprintln!("--access 只能是 auto（自动允许）、ask（本机确认）或 deny（禁止远程）");
+                    std::process::exit(2);
+                })
+            }
             _ => eprintln!("未知参数 {a}"),
         }
     }
@@ -230,6 +239,8 @@ fn sanitize_view(v: &serde_json::Value) -> serde_json::Value {
 async fn session(
     cfg: &Config,
     input_tx: &std::sync::mpsc::Sender<input::InputEvent>,
+    clip: &Clip,
+    ctl_rx: &mut mpsc::UnboundedReceiver<status::Ctl>,
     local: &Arc<std::sync::Mutex<Local>>,
     dev: &mut DeviceState,
     state_path: &std::path::Path,
@@ -269,9 +280,16 @@ async fn session(
     let mut stun: Option<std::net::SocketAddr> = None;
     let mut shells = shell::Shells::default();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    *clip.out.lock().unwrap() = Some(out_tx.clone());
     let mut ping = tokio::time::interval(Duration::from_secs(20));
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut last_tick = Instant::now();
+    // 被控策略：auto 直接放行；ask 第一次收到控制类消息时弹窗确认（结果经 ask_rx 回来，ask_gen 防止过期结果）；deny 一律拒绝
+    let mut approved = cfg.access == Access::Auto;
+    let mut pending = false;
+    let mut ask_gen = 0u64;
+    let (ask_tx, mut ask_rx) = mpsc::unbounded_channel::<(u64, Option<bool>)>();
+    let kick = |msg: &str| Message::Text(serde_json::json!({"type": "kick_viewers", "msg": msg}).to_string());
 
     let result = loop {
         tokio::select! {
@@ -283,6 +301,25 @@ async fn session(
                 };
                 let Message::Text(txt) = msg else { continue };
                 let v: serde_json::Value = match serde_json::from_str(&txt) { Ok(v) => v, Err(_) => continue };
+                // 控制类消息（画面、键鼠、终端、剪贴板）先过被控策略
+                let t = v["type"].as_str().unwrap_or("");
+                if !approved && !matches!(t, "" | "hello" | "stop" | "latency_probe" | "view_stats" | "viewer_join" | "viewer_leave") {
+                    if cfg.access == Access::Deny {
+                        if let Err(e) = sink.send(kick("该设备已禁止远程控制")).await { break Err(e.into()); }
+                    } else if !pending {
+                        pending = true;
+                        let who = local.lock().unwrap().viewers.last().map(|x| format!("{}（{}）", x.1, x.2)).unwrap_or_else(|| "有人".into());
+                        println!("等待本机确认远程控制请求：{who}");
+                        let (tx, gen) = (ask_tx.clone(), ask_gen);
+                        tokio::task::spawn_blocking(move || {
+                            let r = notify::ask("rdesk 远程控制请求", &format!("{who} 请求远程控制这台电脑，是否允许？\n{} 秒内不处理将自动拒绝。", notify::ASK_TIMEOUT.as_secs()));
+                            let _ = tx.send((gen, r));
+                        });
+                        let msg = serde_json::json!({"type": "access_pending", "msg": "等待对方在被控电脑上确认…"});
+                        if let Err(e) = sink.send(Message::Text(msg.to_string())).await { break Err(e.into()); }
+                    }
+                    continue;
+                }
                 match v["type"].as_str() {
                     Some("start") if cfg.desktop && !streams.iter().any(|s| s.sid == "jpeg") => {
                         println!("开始推送画面");
@@ -298,6 +335,11 @@ async fn session(
                         println!("停止推送画面");
                         stop_streams(&mut streams);
                         shells.close_all();
+                        let _ = input_tx.send(input::InputEvent::ReleaseAll); // 最后一个控制端离开，松开所有按键
+                        // 下一次连接重新按策略确认；进行中的确认结果作废
+                        approved = cfg.access == Access::Auto;
+                        pending = false;
+                        ask_gen += 1;
                         let mut l = local.lock().unwrap();
                         l.streams.clear();
                         l.views.clear();
@@ -323,13 +365,27 @@ async fn session(
                         let mut l = local.lock().unwrap();
                         l.viewers.retain(|x| x.0 != vid);
                         println!("控制端接入：{} {}", g("user"), g("ip"));
+                        if cfg.access == Access::Auto {
+                            notify::notify("rdesk 远程控制", &format!("{}（{}）已连接到这台电脑，可在本机状态页断开", g("user"), g("ip")));
+                        }
                         l.viewers.push((vid, g("user"), g("ip"), Instant::now()));
                     }
                     Some("viewer_leave") => {
                         let vid = v["vid"].to_string();
-                        local.lock().unwrap().viewers.retain(|x| x.0 != vid);
+                        let mut l = local.lock().unwrap();
+                        let had = !l.viewers.is_empty();
+                        l.viewers.retain(|x| x.0 != vid);
+                        if had && l.viewers.is_empty() {
+                            notify::notify("rdesk", "远程控制已结束");
+                        }
                     }
                     Some(t) if t.starts_with("shell_") => { shells.handle(&v, &out_tx); }
+                    // 控制端剪贴板 → 本机剪贴板（paste=true 时随后按一次粘贴键）
+                    Some("clipboard_set") if cfg.desktop => {
+                        if let Some(text) = v["text"].as_str() {
+                            let _ = clip.h.tx.send(clipboard::Cmd::Set { text: text.to_string(), paste: v["paste"].as_bool().unwrap_or(false) });
+                        }
+                    }
                     Some("start" | "webrtc_offer") if !cfg.desktop => {
                         let msg = serde_json::json!({"type": "webrtc_error", "sid": v["sid"], "msg": "该设备没有可用桌面（仅支持远程 Shell）"});
                         if let Err(e) = sink.send(Message::Text(msg.to_string())).await { break Err(e.into()); }
@@ -375,6 +431,36 @@ async fn session(
                     None => {}
                 }
             }
+            // 本机确认结果
+            Some((gen, r)) = ask_rx.recv() => {
+                if gen != ask_gen { continue; }
+                pending = false;
+                let reply = match r {
+                    Some(true) => {
+                        println!("本机已允许远程控制");
+                        approved = true;
+                        Message::Text(serde_json::json!({"type": "access_granted"}).to_string())
+                    }
+                    Some(false) => { println!("本机拒绝了远程控制"); kick("对方拒绝了远程控制请求") }
+                    None => { println!("无法弹出确认窗口，已拒绝远程控制"); kick("被控电脑无法弹出确认窗口，已拒绝（可改用 --access auto）") }
+                };
+                if let Err(e) = sink.send(reply).await { break Err(e.into()); }
+            }
+            // 本机状态页“断开所有控制”
+            Some(c) = ctl_rx.recv() => {
+                match c {
+                    status::Ctl::Kick => {
+                        println!("本机断开了所有远程控制");
+                        stop_streams(&mut streams);
+                        shells.close_all();
+                        let _ = input_tx.send(input::InputEvent::ReleaseAll);
+                        approved = cfg.access == Access::Auto;
+                        pending = false;
+                        ask_gen += 1;
+                        if let Err(e) = sink.send(kick("被控端已断开远程控制")).await { break Err(e.into()); }
+                    }
+                }
+            }
             Some(text) = out_rx.recv() => {
                 if let Err(e) = sink.send(Message::Text(text)).await { break Err(e.into()); }
             }
@@ -397,6 +483,7 @@ async fn session(
                     let msg = serde_json::json!({"type": "agent_stats", "sid": s.sid, "stats": snap, "info": info});
                     if let Err(e) = sink.send(Message::Text(msg.to_string())).await { return finish(Err(e.into()), &mut streams, &mut shells, local); }
                 }
+                clip.h.watch.store(!streams.is_empty(), Ordering::Relaxed);
                 let mut l = local.lock().unwrap();
                 l.streams = snaps;
                 l.views.retain(|(_, _, t)| t.elapsed() < Duration::from_secs(30));
@@ -411,6 +498,12 @@ fn stop_streams(streams: &mut Vec<Stream>) {
     for s in streams.drain(..) {
         s.stop.store(s.sid != "jpeg", Ordering::Relaxed);
     }
+}
+
+/// 剪贴板线程句柄，以及它向当前会话发消息的通道（每次重连更新）
+struct Clip {
+    h: clipboard::Handle,
+    out: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<String>>>>,
 }
 
 fn finish(
@@ -434,7 +527,7 @@ fn finish(
 
 pub fn usage() -> ! {
     eprintln!(
-        "用法：\n  rdesk-agent [run] --server ws://host:8080 --token 令牌 [--name 名称] [--fps 15] [--bitrate 2500]\n  \
+        "用法：\n  rdesk-agent [run] --server ws://host:8080 --token 令牌 [--name 名称] [--fps 15] [--bitrate 2500] [--access auto|ask|deny]\n  \
          rdesk-agent install --server ... --token ... [--name 名称]   安装为开机自启服务\n  \
          rdesk-agent uninstall                                     卸载服务\n  \
          rdesk-agent console [--server ...]                        打开管理控制台\n  \
@@ -516,14 +609,19 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
         name: cfg.name.clone(),
         desktop: cfg.desktop,
         os_version: cfg.os_version.clone(),
+        access: cfg.access.as_str(),
         ..Default::default()
     }));
-    status::spawn(cfg.status_port, local.clone());
+    let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel();
+    status::spawn(cfg.status_port, local.clone(), ctl_tx);
+    println!("被控策略：{}", match cfg.access { Access::Auto => "自动允许（有人连接时通知）", Access::Ask => "每次需本机确认", Access::Deny => "禁止远程控制" });
 
     let input_tx = spawn_input();
+    let clip_out = Arc::new(std::sync::Mutex::new(None));
+    let clip = Clip { h: clipboard::spawn(clip_out.clone(), input_tx.clone()), out: clip_out };
     let mut backoff = 1u64;
     loop {
-        match session(&cfg, &input_tx, &local, &mut dev, &state_path).await {
+        match session(&cfg, &input_tx, &clip, &mut ctl_rx, &local, &mut dev, &state_path).await {
             Ok(()) => { eprintln!("连接关闭"); backoff = 1; }
             Err(e) => eprintln!("连接错误：{e:#}"),
         }

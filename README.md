@@ -8,6 +8,8 @@
 |---|---|---|---|---|
 | 远程桌面（WebRTC + H.264，JPEG 兜底） | ✅ 已真机验证 | 🟡 待 CI/真机验证 | ✅ X11（Wayland 需 XWayland） | — |
 | 键鼠控制（含手机触控手势） | ✅ | 🟡 | ✅ XTest | — |
+| 键盘物理键位、中文输入、剪贴板双向同步 | 🟡 待真机 | 🟡 | ✅ Xvfb 验证 | — |
+| 被控提示与“断开所有控制”、可选需确认/禁止 | 🟡 | 🟡 | ✅ | ✅ |
 | 远程终端（PTY） | ✅ | 🟡 ConPTY | ✅ | ✅ |
 | 开机自启 | LaunchAgent | 登录计划任务 | systemd 用户服务 | systemd 系统服务 |
 
@@ -25,6 +27,8 @@ rdesk-agent --server ws://服务器:8080 --token <令牌> --name 前台电脑
 # 客户端：安装为开机自启（Linux 用 root 安装 = 系统服务，适合无桌面服务器）
 rdesk-agent install --server ws://服务器:8080 --token <令牌> --name 前台电脑
 rdesk-agent uninstall
+# 被控策略：auto 自动允许（默认，有人连接时系统通知）、ask 每次本机弹窗确认、deny 禁止远程
+rdesk-agent --server ws://服务器:8080 --token <令牌> --access ask
 # 打开管理控制台（远程管理其它设备）
 rdesk-agent console --server ws://服务器:8080
 ```
