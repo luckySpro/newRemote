@@ -27,6 +27,61 @@ pub struct Display {
     pub primary: bool,
 }
 
+/// 静止检测：画面与上一帧完全相同时跳过编码与发送（静止时几乎不占 CPU 和带宽）。
+/// 每隔 heartbeat 仍放行一帧；force 时（关键帧请求、新控制端加入）立即放行。
+pub struct Still {
+    prev: Vec<u8>,
+    last: std::time::Instant,
+    heartbeat: std::time::Duration,
+    /// 连续静止的帧数（用于静止时降低检测频率）
+    pub idle: u32,
+}
+
+impl Still {
+    pub fn new(heartbeat: std::time::Duration) -> Self {
+        Self {
+            prev: Vec::new(),
+            last: std::time::Instant::now(),
+            heartbeat,
+            idle: 0,
+        }
+    }
+
+    /// 返回 true 表示这一帧可以跳过
+    pub fn skip(&mut self, img: &RgbaImage, force: bool) -> bool {
+        let same = self.prev.as_slice() == img.as_raw().as_slice();
+        if same && !force && self.last.elapsed() < self.heartbeat {
+            self.idle = self.idle.saturating_add(1);
+            return true;
+        }
+        if !same {
+            self.prev.clear();
+            self.prev.extend_from_slice(img.as_raw());
+            self.idle = 0;
+        }
+        self.last = std::time::Instant::now();
+        false
+    }
+
+    /// 本帧之后应等待的时间：静止超过约 1 秒后把检测频率降到 10 次/秒
+    pub fn interval(&self, normal: std::time::Duration) -> std::time::Duration {
+        if self.idle > 30 {
+            normal.max(std::time::Duration::from_millis(100))
+        } else {
+            normal
+        }
+    }
+}
+
+/// 新控制端加入等情况下请求立即发一帧（JPEG 共享一路采集，新加入者需要一帧完整画面）
+static REFRESH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn request_refresh() {
+    REFRESH.store(true, Ordering::Relaxed);
+}
+pub fn take_refresh() -> bool {
+    REFRESH.swap(false, Ordering::Relaxed)
+}
+
 /// 当前选择的显示器序号（displays() 里的下标）
 static SELECTED: AtomicUsize = AtomicUsize::new(0);
 
@@ -322,6 +377,21 @@ pub fn probe() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn still_detection() {
+        let a = RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]));
+        let b = RgbaImage::from_pixel(4, 4, image::Rgba([9, 2, 3, 255]));
+        let mut s = Still::new(std::time::Duration::from_secs(60));
+        assert!(!s.skip(&a, false)); // 第一帧
+        assert!(s.skip(&a, false)); // 相同 → 跳过
+        assert!(!s.skip(&a, true)); // 强制
+        assert!(!s.skip(&b, false)); // 变化
+        assert!(s.skip(&b, false));
+        let mut s = Still::new(std::time::Duration::ZERO);
+        assert!(!s.skip(&a, false));
+        assert!(!s.skip(&a, false)); // 心跳为 0 时总是放行
+    }
 
     #[test]
     fn parse_test_displays() {
