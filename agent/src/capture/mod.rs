@@ -19,6 +19,12 @@ mod native {
         monitor: xcap::Monitor,
     }
 
+    // SAFETY: Windows 上 xcap::Monitor 内含 HMONITOR（裸指针），编译器因此认为它不可 Send。
+    // HMONITOR 只是进程内全局有效的显示器句柄，不绑定创建它的线程；采集器在任一时刻只被
+    // 一个线程独占使用（Box<dyn Capturer> 移交给编码线程后不再共享），所以跨线程移动是安全的。
+    // macOS 上 Monitor 只含 CGDirectDisplayID（u32），本身就满足 Send。
+    unsafe impl Send for XcapCapturer {}
+
     impl XcapCapturer {
         pub fn new() -> anyhow::Result<Self> {
             let monitors = xcap::Monitor::all().context("列出显示器失败")?;
