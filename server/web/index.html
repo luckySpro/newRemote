@@ -185,6 +185,7 @@
   #stage { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; }
   #stage canvas, #stage video { max-width: 100%; max-height: 100%; outline: none; touch-action: none; transform-origin: 0 0; }
   #empty { color: #7c8496; text-align: center; }
+  #inputWarn { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 5; max-width: min(640px, calc(100% - 32px)); padding: 8px 14px; border-radius: 8px; background: #7f1d1d; color: #fff; font-size: 13px; line-height: 1.5; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
   #empty .spin { width: 28px; height: 28px; border: 3px solid #2a3140; border-top-color: #5b8cff; border-radius: 50%; margin: 0 auto 12px; animation: spin 1s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   #term { width: 100%; height: 100%; padding: 6px; background: #111; }
@@ -428,6 +429,7 @@
   </div>
   <div id="stage">
     <div id="empty"><div class="spin"></div><div id="emptyTxt">正在连接…</div></div>
+    <div id="inputWarn" hidden></div>
     <video id="vid" autoplay playsinline muted tabindex="0" hidden></video>
     <canvas id="cv" tabindex="0" hidden></canvas>
     <div id="term" hidden></div>
@@ -794,6 +796,11 @@ function connect(id, name, kind = 'desktop', domain = '') {
       if (m.type === 'error') alert(m.msg);
       else if (m.type === 'clipboard') onRemoteClipboard(m.text);
       else if (m.type === 'displays') onDisplays(m);
+      // 被控端键鼠注入不可用（如 macOS 未授予“辅助功能”权限）
+      else if (m.type === 'input_unavailable') {
+        const w = $('#inputWarn'); w.textContent = m.msg || '被控端无法执行键鼠操作'; w.hidden = false;
+        clearTimeout(w._t); w._t = setTimeout(() => { w.hidden = true; }, 12000);
+      }
       else if (onFileMsg(m)) {}
       // 被控端策略为“需确认”：等待对方点允许；允许后重新发起连接
       else if (m.type === 'access_pending') {

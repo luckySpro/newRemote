@@ -103,6 +103,7 @@ function render(d) {
     ${row('客户端版本', 'v' + esc(i.version))}
     ${row('客户端系统', esc(i.os_version) + ' · ' + esc(i.arch))}
     ${row('远程桌面', d.desktop ? '可用' : '不可用（仅远程终端）')}
+    ${d.desktop ? row('键鼠控制', d.input_ok ? '可用' : `<span class="err">不可用${d.input_error ? '：' + esc(d.input_error) : ''}</span>`, 'macOS 需在 系统设置 → 隐私与安全性 → 辅助功能 中允许 rdesk，授权后自动生效') : ''}
     ${row('编码器', `${i.hw_encode ? '硬编' : '软编'}（${esc(i.encoder)}）· ${esc(i.codec)} ${esc(i.profile)}`)}
     ${row('采集方式', esc(i.capture))}
     ${row('被控策略', { auto: '自动允许（有人连接时通知）', ask: '每次需本机确认', deny: '禁止远程控制' }[d.access] || '—', '启动参数 --access auto|ask|deny，桌面版在“服务器设置”里修改')}
