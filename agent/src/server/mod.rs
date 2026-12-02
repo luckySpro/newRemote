@@ -15,7 +15,7 @@ mod util;
 mod web;
 
 use axum::{
-    extract::{Query, State, WebSocketUpgrade},
+    extract::{ConnectInfo, Query, State, WebSocketUpgrade},
     http::{header, HeaderMap, StatusCode},
     middleware,
     response::{IntoResponse, Response},
@@ -155,6 +155,7 @@ pub fn router(app: Arc<App>) -> Router {
     let admin = Router::new()
         .route("/api/devices", get(api_devices))
         .route("/api/ice", get(api_ice))
+        .route("/api/sessions", get(api_sessions))
         .route("/api/logout", any(auth::handle_logout))
         .route("/ws/view", get(ws_view))
         .merge(domain_api::admin_routes())
@@ -323,6 +324,34 @@ async fn api_devices(
     Json(app.hub.list(&who))
 }
 
+/// 活动会话（远程状态）：仅系统管理员与域所有者/管理员可看，成员看不到其他人的 IP。
+async fn api_sessions(
+    State(app): Shared,
+    Extension(who): Extension<auth::Identity>,
+) -> Response {
+    if !matches!(who.role.as_str(), "system" | "owner" | "admin") {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": "需要管理员权限"}))).into_response();
+    }
+    Json(app.hub.sessions(&who)).into_response()
+}
+
+/// 连接方 IP：直连时取 TCP 对端地址；对端是本机（前面有反向代理）时取 X-Forwarded-For / X-Real-IP。
+fn client_ip(peer: Option<Extension<ConnectInfo<tls::Peer>>>, headers: &HeaderMap) -> String {
+    let peer = peer.map(|Extension(ConnectInfo(p))| p.0);
+    let behind_proxy = peer.map_or(true, |a| a.ip().is_loopback());
+    if behind_proxy {
+        let h = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
+        if let Some(ip) = h("x-forwarded-for")
+            .and_then(|v| v.split(',').next().map(|s| s.trim().to_string()))
+            .or_else(|| h("x-real-ip"))
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+        {
+            return ip;
+        }
+    }
+    peer.map(|a| a.ip().to_canonical().to_string()).unwrap_or_default()
+}
+
 /// 浏览器的 ICE 服务器配置：每次签发 1 小时有效的临时 TURN 凭证。
 async fn api_ice(State(app): Shared, headers: HeaderMap) -> impl IntoResponse {
     let mut servers = vec![];
@@ -363,8 +392,11 @@ type Upgrade = Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketU
 async fn ws_agent(
     State(app): Shared,
     Query(q): Query<HashMap<String, String>>,
+    peer: Option<Extension<ConnectInfo<tls::Peer>>>,
+    headers: HeaderMap,
     ws: Upgrade,
 ) -> Response {
+    let ip = client_ip(peer, &headers);
     let token = q.get("token").map(String::as_str).unwrap_or("");
     let Some(domain) = agent_domain(&app, token) else {
         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
@@ -374,7 +406,7 @@ async fn ws_agent(
     };
     match ws {
         Ok(ws) => {
-            ws.on_upgrade(move |sock| async move { app.hub.handle_agent(sock, domain, info).await })
+            ws.on_upgrade(move |sock| async move { app.hub.handle_agent(sock, domain, info, ip).await })
         }
         Err(e) => e.into_response(),
     }
@@ -384,8 +416,11 @@ async fn ws_view(
     State(app): Shared,
     Extension(who): Extension<auth::Identity>,
     Query(q): Query<HashMap<String, String>>,
+    peer: Option<Extension<ConnectInfo<tls::Peer>>>,
+    headers: HeaderMap,
     ws: Upgrade,
 ) -> Response {
+    let ip = client_ip(peer, &headers);
     let id = q.get("id").cloned().unwrap_or_default();
     let mut domain = q.get("domain").cloned().unwrap_or_default();
     if !who.is_system() {
@@ -396,7 +431,7 @@ async fn ws_view(
     }
     match ws {
         Ok(ws) => {
-            ws.on_upgrade(move |sock| async move { app.hub.handle_viewer(sock, domain, id).await })
+            ws.on_upgrade(move |sock| async move { app.hub.handle_viewer(sock, domain, id, who.user.clone(), ip).await })
         }
         Err(e) => e.into_response(),
     }

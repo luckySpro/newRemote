@@ -142,6 +142,22 @@ pub fn open() -> anyhow::Result<Box<dyn Capturer>> {
     native::open()
 }
 
+/// 当前采集方式（展示在远程状态面板的“采集方式”）。
+pub fn method() -> &'static str {
+    if test_pattern_enabled() {
+        return "测试图案";
+    }
+    if cfg!(target_os = "linux") {
+        "X11 GetImage（x11rb）"
+    } else if cfg!(target_os = "macos") {
+        "CoreGraphics（xcap）"
+    } else if cfg!(windows) {
+        "GDI（xcap）"
+    } else {
+        "不支持"
+    }
+}
+
 /// 启动时探测是否有可用桌面（决定是否提供远程桌面能力）。
 pub fn probe() -> Result<(), String> {
     open().and_then(|mut c| c.capture().map(|_| ())).map_err(|e| format!("{e:#}"))

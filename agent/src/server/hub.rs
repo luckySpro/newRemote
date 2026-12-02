@@ -1,6 +1,9 @@
 //! 设备中心：Agent 在线表与查看端之间的 WebSocket 转发。
 //! 服务端不解析业务内容：Agent 的文本消息广播给查看者，二进制帧（JPEG）只保留最新一帧；
 //! 查看者的文本消息原样转给 Agent。最后一个查看者离开时向 Agent 发 `stop`。
+//! 例外（只读旁路，不改变转发）：查看端每 2 秒发的 `view_stats` 会顺带记下最新一份，
+//! 供 /api/sessions 列出活动会话；查看者进出时通知 Agent（viewer_join/viewer_leave），
+//! 并告诉查看端双方的 IP（session_info），用于远程状态面板。
 
 use super::auth::Identity;
 use super::util;
@@ -21,6 +24,7 @@ pub struct AgentInfo {
     pub os: String,
     pub arch: String,
     pub version: String,
+    pub os_version: String,
     pub desktop: bool,
     pub shell: bool,
 }
@@ -38,6 +42,7 @@ impl AgentInfo {
             os: g("os"),
             arch: g("arch"),
             version: g("ver"),
+            os_version: g("osver").chars().take(80).collect(),
             // 旧版 Agent 不带能力参数：默认视为有桌面
             desktop: g("desktop") != "0",
             shell: g("shell") == "1",
@@ -54,11 +59,31 @@ pub struct DeviceView {
     pub os: String,
     pub arch: String,
     pub version: String,
+    pub os_version: String,
+    pub ip: String,
     pub desktop: bool,
     pub shell: bool,
     pub online: bool,
     pub last_seen: String,
     pub viewers: usize,
+}
+
+/// 活动会话（/api/sessions）：一个查看者连着一台设备。
+#[derive(Serialize, Clone, Debug)]
+pub struct SessionView {
+    pub device_id: String,
+    pub device_name: String,
+    pub domain: String,
+    pub os: String,
+    pub os_version: String,
+    pub version: String,
+    pub user: String,
+    pub viewer_ip: String,
+    pub agent_ip: String,
+    pub started: String,
+    pub secs: u64,
+    /// 查看端最近一次回报的 view_stats（通道、延时、帧率、码率、丢包等），可能为空
+    pub stats: Option<serde_json::Value>,
 }
 
 struct AgentConn {
@@ -71,10 +96,43 @@ struct ViewerHandle {
     kick: Arc<Notify>,
     frames: watch::Sender<Option<axum::body::Bytes>>,
     ctrl: mpsc::Sender<Message>,
+    user: String,
+    ip: String,
+    since: SystemTime,
+    stats: Option<(serde_json::Value, SystemTime)>,
+}
+
+impl ViewerHandle {
+    fn join_msg(&self, vid: u64) -> Message {
+        json(serde_json::json!({"type": "viewer_join", "vid": vid, "user": self.user, "ip": self.ip}))
+    }
+}
+
+/// 只保留 view_stats 中的数字、布尔与短字符串，避免查看端塞入大对象。
+fn sanitize_stats(v: &serde_json::Value) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    if let Some(m) = v.as_object() {
+        for (k, x) in m.iter().take(32) {
+            if k == "type" || k.len() > 32 {
+                continue;
+            }
+            match x {
+                serde_json::Value::Number(_) | serde_json::Value::Bool(_) | serde_json::Value::Null => {
+                    out.insert(k.clone(), x.clone());
+                }
+                serde_json::Value::String(s) => {
+                    out.insert(k.clone(), serde_json::Value::String(s.chars().take(80).collect()));
+                }
+                _ => {}
+            }
+        }
+    }
+    serde_json::Value::Object(out)
 }
 
 struct Device {
     info: AgentInfo,
+    ip: String,
     domain: String,
     online: bool,
     last_seen: SystemTime,
@@ -123,6 +181,8 @@ impl Hub {
                 os: d.info.os.clone(),
                 arch: d.info.arch.clone(),
                 version: d.info.version.clone(),
+                os_version: d.info.os_version.clone(),
+                ip: d.ip.clone(),
                 desktop: d.info.desktop,
                 shell: d.info.shell,
                 online: d.online,
@@ -131,6 +191,35 @@ impl Hub {
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    /// 登录者可见的活动会话：系统管理员看全部，域成员只看本域。
+    pub fn sessions(&self, who: &Identity) -> Vec<SessionView> {
+        let ds = self.devices.lock().unwrap();
+        let now = SystemTime::now();
+        let mut out = Vec::new();
+        for d in ds.values().filter(|d| who.can_see(&d.domain)) {
+            for v in d.viewers.values() {
+                // 超过 10 秒没更新的统计视为过期（例如浏览器标签页被挂起）
+                let stats = v.stats.as_ref().filter(|(_, t)| now.duration_since(*t).map_or(true, |e| e.as_secs() < 10));
+                out.push(SessionView {
+                    device_id: d.info.id.clone(),
+                    device_name: d.info.name.clone(),
+                    domain: d.domain.clone(),
+                    os: d.info.os.clone(),
+                    os_version: d.info.os_version.clone(),
+                    version: d.info.version.clone(),
+                    user: v.user.clone(),
+                    viewer_ip: v.ip.clone(),
+                    agent_ip: d.ip.clone(),
+                    started: util::rfc3339(v.since),
+                    secs: now.duration_since(v.since).map(|e| e.as_secs()).unwrap_or(0),
+                    stats: stats.map(|(s, _)| s.clone()),
+                });
+            }
+        }
+        out.sort_by(|a, b| a.started.cmp(&b.started));
         out
     }
 
@@ -161,7 +250,7 @@ impl Hub {
         });
     }
 
-    pub async fn handle_agent(self: &Hub, sock: WebSocket, domain: String, info: AgentInfo) {
+    pub async fn handle_agent(self: &Hub, sock: WebSocket, domain: String, info: AgentInfo, ip: String) {
         let id = device_key(&domain, &info.id);
         let label = format!("{domain}/{}", info.id);
         let gen = self.next_id();
@@ -178,9 +267,11 @@ impl Hub {
                     os: String::new(),
                     arch: String::new(),
                     version: String::new(),
+                    os_version: String::new(),
                     desktop: true,
                     shell: false,
                 },
+                ip: String::new(),
                 online: false,
                 last_seen: SystemTime::now(),
                 conn: None,
@@ -190,6 +281,7 @@ impl Hub {
                 old.kick.notify_one(); // 同 ID 重连，踢掉旧连接
             }
             d.info = info;
+            d.ip = ip;
             d.online = true;
             d.last_seen = SystemTime::now();
             d.conn = Some(AgentConn {
@@ -199,10 +291,12 @@ impl Hub {
             });
             println!("agent online: {label} ({}, {})", d.info.name, d.info.os);
             // Agent 重连后通知查看者重新协商（WebRTC 或 JPEG）
-            for v in d.viewers.values() {
+            for (vid, v) in &d.viewers {
                 let _ = v
                     .ctrl
                     .try_send(json(serde_json::json!({"type": "agent_reconnected"})));
+                let _ = v.ctrl.try_send(json(serde_json::json!({"type": "session_info", "agent_ip": d.ip, "viewer_ip": v.ip})));
+                let _ = tx.send(v.join_msg(*vid)); // 新连接上的 Agent 重新登记当前控制端
             }
         }
         // 告诉 Agent 用哪个端口做 STUN（获取自己的公网映射地址）
@@ -262,7 +356,7 @@ impl Hub {
         println!("agent offline: {label}");
     }
 
-    pub async fn handle_viewer(self: &Hub, sock: WebSocket, domain: String, id: String) {
+    pub async fn handle_viewer(self: &Hub, sock: WebSocket, domain: String, id: String, user: String, ip: String) {
         let id = device_key(&domain, &id);
         let vid = self.next_id();
         let kick = Arc::new(Notify::new());
@@ -274,14 +368,21 @@ impl Hub {
             let mut ds = self.devices.lock().unwrap();
             match ds.get_mut(&id) {
                 Some(d) if d.conn.is_some() => {
-                    d.viewers.insert(
-                        vid,
-                        ViewerHandle {
-                            kick: kick.clone(),
-                            frames: frames_tx,
-                            ctrl: ctrl_tx,
-                        },
-                    );
+                    let h = ViewerHandle {
+                        kick: kick.clone(),
+                        frames: frames_tx,
+                        ctrl: ctrl_tx,
+                        user,
+                        ip,
+                        since: SystemTime::now(),
+                        stats: None,
+                    };
+                    // 告诉查看端双方 IP（服务端看到的地址），告诉 Agent 有控制端接入
+                    let _ = h.ctrl.try_send(json(serde_json::json!({"type": "session_info", "agent_ip": d.ip, "viewer_ip": h.ip})));
+                    if let Some(c) = &d.conn {
+                        let _ = c.tx.send(h.join_msg(vid));
+                    }
+                    d.viewers.insert(vid, h);
                     true
                 }
                 _ => false,
@@ -321,7 +422,15 @@ impl Hub {
             let Some(Ok(msg)) = msg else { break };
             match msg {
                 Message::Text(t) => {
-                    let ds = self.devices.lock().unwrap();
+                    let mut ds = self.devices.lock().unwrap();
+                    // 只读旁路：记下查看端回报的连接统计（不影响转发）
+                    if t.len() < 4096 && t.starts_with("{\"type\":\"view_stats\"") {
+                        if let Some(v) = ds.get_mut(&id).and_then(|d| d.viewers.get_mut(&vid)) {
+                            if let Ok(j) = serde_json::from_str::<serde_json::Value>(&t) {
+                                v.stats = Some((sanitize_stats(&j), SystemTime::now()));
+                            }
+                        }
+                    }
                     if let Some(c) = ds.get(&id).and_then(|d| d.conn.as_ref()) {
                         let _ = c.tx.send(Message::Text(t)); // 键鼠输入，原样转发给 Agent
                     }
@@ -335,6 +444,9 @@ impl Hub {
         let mut ds = self.devices.lock().unwrap();
         if let Some(d) = ds.get_mut(&id) {
             d.viewers.remove(&vid);
+            if let Some(c) = &d.conn {
+                let _ = c.tx.send(json(serde_json::json!({"type": "viewer_leave", "vid": vid})));
+            }
             if d.viewers.is_empty() {
                 if let Some(c) = &d.conn {
                     let _ = c.tx.send(json(serde_json::json!({"type": "stop"})));

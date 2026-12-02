@@ -38,6 +38,8 @@ agent/             Rust：一体化二进制 rdesk-agent（feature agent = 被�
   src/capture/     采集：Win/Mac=xcap，Linux=x11rb；无桌面→仅 Shell；RDESK_TEST_PATTERN=1 测试图案
   src/input/       键鼠：enigo（Linux 走 x11rb+XTest）
   src/shell.rs     portable-pty 远程终端
+  src/stats.rs     远程状态统计（采集/编码耗时、帧率、码率、RTT、丢包）、系统版本、本机状态数据
+  src/status.rs    本机状态页 127.0.0.1:47800（status.html，只读）与 `rdesk-agent status`
   src/service.rs   开机自启：Linux systemd（root=系统服务/普通用户=用户服务）、macOS LaunchAgent、Windows 登录计划任务
 .github/workflows/build.yml   CI：Rust 瘦服务端 rdesk-server-* 与一体化客户端 rdesk-agent-* 各 5 平台，旧 Go 服务端 rdesk-server-go-*；v* 标签发 Release
 scripts/e2e/       Playwright 端到端对照测试：run.sh rust|go（RELAY=1 中继、TLS=1 HTTPS、SERVER_BIN 指定瘦服务端）
@@ -47,11 +49,14 @@ docs/rust-server/  服务端 Rust 化的计划、决策、进度
 
 ## 消息协议（经服务端 WebSocket 转发，服务端不解析业务内容）
 
-- Agent 连接：`/ws/agent?token&id&name&os&arch&desktop=0|1&shell=1&ver`；服务端回 `hello{stun_port}`。token 为全局 `-agent-token`（不属于任何域）或域设备注册令牌 `d.<域>.<密钥>`（归入该域）
+- Agent 连接：`/ws/agent?token&id&name&os&arch&desktop=0|1&shell=1&ver&osver`；服务端回 `hello{stun_port}`。token 为全局 `-agent-token`（不属于任何域）或域设备注册令牌 `d.<域>.<密钥>`（归入该域）
 - 查看端连接：`/ws/view?id&domain`；域成员的 domain 由服务端按会话强制为本域，系统管理员可指定任意域
 - 查看端 → Agent：`webrtc_offer{sid,offer}`、`start`（JPEG 兜底）、`mouse_move{x,y 归一化}`、`mouse_down/up{button}`、`wheel{dx,dy}`、`key_down/up{key}`、`shell_open/input/resize/close{sid}`
 - Agent → 查看端：`webrtc_answer|webrtc_error{sid}`、`shell_data{sid,data(base64)}`、`shell_exit`；二进制帧 = JPEG
-- 服务端 → 查看端：`agent_reconnected`；最后一个查看者离开 → 向 Agent 发 `stop`
+- 服务端 → 查看端：`agent_reconnected`、`session_info{agent_ip,viewer_ip}`；最后一个查看者离开 → 向 Agent 发 `stop`
+- 远程状态面板：查看端每 2 秒发 `view_stats{sid,mode,channel,rtt_ms,fps,kbps,loss,...}`（服务端旁路记下供 `/api/sessions`，并转给 Agent 显示在本机状态页）；
+  `latency_probe{t,pid}` → Agent 回 `latency_echo`（JPEG/终端模式测延时）；Agent 每秒发 `agent_stats{sid,stats,info}`；
+  服务端 → Agent：`viewer_join{vid,user,ip}`、`viewer_leave{vid}`
 
 ## 当前状态（2026-12-02）
 
