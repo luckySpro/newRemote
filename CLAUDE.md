@@ -60,6 +60,9 @@ docs/rust-server/  服务端 Rust 化的计划、决策、进度
 - 剪贴板：查看端 → Agent `clipboard_set{text,paste}`（paste=true 写入后按一次粘贴键）；Agent → 查看端 `clipboard{text}`（有画面会话时每秒检查，变化才发，开始查看前的内容不发）
 - 被控策略 `--access auto|ask|deny`（默认 auto，2026-12-02 Micky 确认，仅通知不确认）：ask/deny 下控制类消息先被拦截，Agent 发 `access_pending` / `access_granted`；
   Agent → 服务端 `kick_viewers{msg}`（本机状态页“断开所有控制”、拒绝、禁止）→ 服务端向查看端发 `kicked{msg}` 后 1.5 秒断开
+- 多显示器：Agent 在画面开始/切换后发 `displays{list:[{name,x,y,w,h,primary}],cur}`；查看端 `select_display{index}`（所有控制端共用一个选择）；测试用 `RDESK_TEST_DISPLAYS=1280x720+0+0,1280x720+1280+0`
+- 文件（files.rs，有无桌面都可用）：`fs_list{rid,path}`；上传 `file_put{fid,name,size,dir}` → `file_chunk{fid,off,data}`（Agent 回 `file_ack{fid,off}`，最多 4 块未确认）→ `file_end` → `file_done{path}`；
+  下载 `file_get{fid,path}` → `file_meta` + `file_data{fid,off,data,eof}`，查看端回 `file_ack`；`file_cancel`、`file_error{msg}`
 - 远程状态面板：查看端每 2 秒发 `view_stats{sid,mode,channel,rtt_ms,fps,kbps,loss,...}`（服务端旁路记下供 `/api/sessions`，并转给 Agent 显示在本机状态页）；
   `latency_probe{t,pid}` → Agent 回 `latency_echo`（JPEG/终端模式测延时）；Agent 每秒发 `agent_stats{sid,stats,info}`；
   服务端 → Agent：`viewer_join{vid,user,ip}`、`viewer_leave{vid}`
