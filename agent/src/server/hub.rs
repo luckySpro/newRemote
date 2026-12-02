@@ -558,6 +558,25 @@ impl Hub {
             let Some(d) = ds.get_mut(&id) else { break };
             d.last_seen = SystemTime::now();
             match msg {
+                // Agent 要求断开所有控制端（被控端本机断开、拒绝确认或禁止远程）：
+                // 先通知查看端原因（kicked），稍后再强制断开，保证提示能送达
+                Message::Text(t) if t.len() < 1024 && is_kick(&t) => {
+                    let msg = serde_json::from_str::<serde_json::Value>(&t)
+                        .ok()
+                        .and_then(|v| v["msg"].as_str().map(|m| m.chars().take(200).collect::<String>()))
+                        .unwrap_or_else(|| "被控端已断开远程控制".into());
+                    let kicks: Vec<_> = d.viewers.values().map(|v| {
+                        let _ = v.ctrl.try_send(json(serde_json::json!({"type": "kicked", "msg": msg})));
+                        v.kick.clone()
+                    }).collect();
+                    println!("agent {label} kicked {} viewer(s): {msg}", kicks.len());
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(1500)).await;
+                        for k in kicks {
+                            k.notify_one();
+                        }
+                    });
+                }
                 Message::Text(t) => {
                     for v in d.viewers.values() {
                         let _ = v.ctrl.try_send(Message::Text(t.clone()));
@@ -686,4 +705,10 @@ impl Hub {
             }
         }
     }
+}
+
+/// Agent 发来的“断开所有控制端”请求（字段顺序不定，解析后判断 type）
+fn is_kick(t: &str) -> bool {
+    t.contains("\"kick_viewers\"")
+        && serde_json::from_str::<serde_json::Value>(t).is_ok_and(|v| v["type"] == "kick_viewers")
 }

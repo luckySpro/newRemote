@@ -1,7 +1,8 @@
 //! 本机状态页：Agent 在 127.0.0.1 上提供只读的实时远程状态（被控端自己也能看到谁在连、连接质量如何）。
 //!   GET /             状态网页（每秒刷新）
 //!   GET /status.json  JSON 数据（`rdesk-agent status` 读取）
-//! 只监听回环地址、只读，不提供任何控制能力；端口被占用时仅提示并跳过。
+//!   POST /disconnect  断开所有远程控制（须带 X-Rdesk: 1 头，防止其它网站跨站提交）
+//! 只监听回环地址；除“断开所有控制”外只读；端口被占用时仅提示并跳过。
 
 use crate::stats::Local;
 use std::sync::{Arc, Mutex};
@@ -11,7 +12,13 @@ pub const DEFAULT_PORT: u16 = 47800;
 
 const PAGE: &str = include_str!("status.html");
 
-pub fn spawn(port: u16, local: Arc<Mutex<Local>>) {
+/// 本机状态页发给会话循环的操作
+pub enum Ctl {
+    /// 断开所有控制端
+    Kick,
+}
+
+pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::UnboundedSender<Ctl>) {
     if port == 0 {
         return;
     }
@@ -29,6 +36,7 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>) {
                 continue;
             };
             let local = local.clone();
+            let ctl = ctl.clone();
             tokio::spawn(async move {
                 let mut buf = [0u8; 2048];
                 let n =
@@ -55,6 +63,18 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>) {
                         "text/plain; charset=utf-8",
                         "forbidden".to_string(),
                     )
+                } else if req.starts_with("POST /disconnect ") {
+                    // 自定义头会触发 CORS 预检，其它网站的页面无法伪造这个请求
+                    if req.lines().any(|l| l.eq_ignore_ascii_case("x-rdesk: 1")) {
+                        let _ = ctl.send(Ctl::Kick);
+                        ("200 OK", "application/json", "{\"ok\":true}".to_string())
+                    } else {
+                        (
+                            "403 Forbidden",
+                            "text/plain; charset=utf-8",
+                            "forbidden".to_string(),
+                        )
+                    }
                 } else if path.starts_with("/status.json") {
                     let v = local.lock().unwrap().to_json();
                     ("200 OK", "application/json", v.to_string())
@@ -115,7 +135,11 @@ fn render_text(v: &serde_json::Value) -> String {
     let id = v["id"].as_str().unwrap_or("");
     o += &format!(
         "设备 ID：{}\n设备名：{}\n",
-        if id.is_empty() { "未分配（尚未连上服务器）".to_string() } else { crate::agent::fmt_id(id) },
+        if id.is_empty() {
+            "未分配（尚未连上服务器）".to_string()
+        } else {
+            crate::agent::fmt_id(id)
+        },
         v["name"].as_str().unwrap_or("")
     );
     o += &format!(

@@ -12,7 +12,11 @@ mod agent;
 #[cfg(feature = "agent")]
 mod capture;
 #[cfg(feature = "agent")]
+mod clipboard;
+#[cfg(feature = "agent")]
 mod input;
+#[cfg(feature = "agent")]
+mod notify;
 #[cfg(feature = "server")]
 mod server;
 #[cfg(feature = "agent")]

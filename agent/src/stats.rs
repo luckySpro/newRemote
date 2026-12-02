@@ -178,6 +178,8 @@ pub struct Local {
     pub os_version: String,
     pub connected_since: Option<Instant>,
     pub last_error: String,
+    /// 被控策略（auto/ask/deny），显示在本机状态页
+    pub access: &'static str,
     /// 服务端通知的控制端：vid → (用户, IP, 连接时间)
     pub viewers: Vec<(String, String, String, Instant)>,
     /// sid → 本端统计（agent_stats）
@@ -199,6 +201,7 @@ impl Local {
             "online": self.connected_since.is_some(),
             "online_secs": self.connected_since.map(|t| (now - t).as_secs()),
             "last_error": self.last_error,
+            "access": self.access,
             "info": agent_info(&self.os_version),
             "viewers": self.viewers.iter().map(|(vid, user, ip, since)| json!({
                 "vid": vid, "user": user, "ip": ip, "secs": (now - *since).as_secs(),

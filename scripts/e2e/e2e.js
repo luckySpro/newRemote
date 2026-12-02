@@ -71,6 +71,21 @@ const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} 
       await page.screenshot({ path: process.env.SHOTS + '/session-panel.png' });
     }
   } catch (e) { check('状态面板', false, String(e).split('\n')[0]); }
+  // 被控端本机“断开所有控制”：没有 X-Rdesk 头的跨站请求被拒绝；带头的请求断开当前控制端并提示原因
+  if (rust && process.env.STATUS_PORT) {
+    const sp = `http://127.0.0.1:${process.env.STATUS_PORT}`;
+    const bad = await page.request.post(sp + '/disconnect');
+    check('本机断开需自定义头', bad.status() === 403, String(bad.status()));
+    const ok = await page.request.post(sp + '/disconnect', { headers: { 'X-Rdesk': '1' } });
+    try {
+      await page.waitForFunction(() => document.getElementById('emptyTxt').textContent.includes('被控端已断开'), null, { timeout: 8000 });
+      await waitFor(async () => (await (await page.request.get(base + '/api/devices')).json())[0].viewers === 0);
+      check('本机断开所有控制', ok.status() === 200);
+    } catch (e) { check('本机断开所有控制', false, await page.textContent('#emptyTxt')); }
+    await page.goto(base + '/');
+    await page.click('button[data-k="desktop"]');
+    await page.waitForFunction(() => document.querySelector('video').videoWidth > 0, null, { timeout: 15000 }).catch(() => {});
+  }
   // JPEG 兜底：先断开并等服务端处理完（否则旧查看者离开触发的 stop 可能晚于新的 start）
   await page.click('#close');
   await waitFor(async () => (await (await page.request.get(base + '/api/devices')).json())[0].viewers === 0);
@@ -164,6 +179,36 @@ const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} 
     } catch (e) { check('域流程', false, String(e).split('\n')[0]); }
     agent.kill();
     await ctx.close();
+  }
+  // 被控策略：--access ask（测试用 RDESK_ASK_ANSWER 代替弹窗）与 --access deny
+  if (rust && process.env.AGENT_BIN) {
+    const { spawn } = require('child_process');
+    const run = (id, access, answer) => spawn(process.env.AGENT_BIN, ['run', '--server', base.replace(/^http/, 'ws'), '--token', 't', '--id', id, '--name', id, '--access', access, '--status-port', '0'],
+      { env: { ...process.env, RDESK_TEST_PATTERN: '1', RDESK_ASK_ANSWER: answer, RDESK_STATE: (process.env.E2E_TMP || '/tmp') + `/${id}-state.json` }, stdio: 'ignore' });
+    const agents = [run('ask-yes', 'ask', 'yes'), run('ask-no', 'ask', 'no'), run('deny-pc', 'deny', '')];
+    const open = async (name, kind) => {
+      await page.goto(base + '/');
+      await waitFor(async () => (await (await page.request.get(base + '/api/devices')).json()).some(d => d.name === name && d.online));
+      await page.reload();
+      await page.fill('#qcId', name);
+      kind === 'shell' ? await page.click('#qcShell') : await page.click('#qcForm button[type=submit]');
+    };
+    try {
+      await open('ask-yes', 'desktop');
+      await page.waitForFunction(() => document.querySelector('video').videoWidth > 0, null, { timeout: 20000 });
+      check('需确认：允许后出画面', await page.evaluate(() => mode) === 'webrtc');
+    } catch (e) { check('需确认：允许后出画面', false, await page.textContent('#emptyTxt')); }
+    try {
+      await open('ask-no', 'desktop');
+      await page.waitForFunction(() => document.getElementById('emptyTxt').textContent.includes('拒绝'), null, { timeout: 10000 });
+      check('需确认：拒绝后断开', true);
+    } catch (e) { check('需确认：拒绝后断开', false, await page.textContent('#emptyTxt')); }
+    try {
+      await open('deny-pc', 'shell');
+      await waitFor(async () => (await page.textContent('#title')).includes('已断开'), 10000);
+      check('禁止远程：终端也被拒绝', (await page.textContent('.xterm-rows')).includes('禁止远程控制'));
+    } catch (e) { check('禁止远程：终端也被拒绝', false, String(e).split('\n')[0]); }
+    for (const a of agents) a.kill();
   }
   // 登出
   await page.goto(base + '/');

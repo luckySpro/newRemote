@@ -230,6 +230,23 @@
   #liveSessions .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 0 3px var(--ok-soft); }
   #liveSessions td { font-variant-numeric: tabular-nums; white-space: nowrap; }
   #liveSessions .sig { vertical-align: -2px; margin-right: 4px; }
+  /* 剪贴板与文本输入面板 */
+  #clipPanel { position: absolute; top: 56px; right: 12px; z-index: 26; width: 340px; max-width: calc(100vw - 24px); max-height: calc(100% - 68px); overflow-y: auto;
+    background: #fff; color: var(--text); border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,.35); font-size: 13px; }
+  #clipPanel .nh { display: flex; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 15px; font-weight: 600; }
+  #clipPanel .nh .x { margin-left: auto; border: 0; background: none; color: var(--faint); cursor: pointer; padding: 4px; border-radius: 6px; display: grid; }
+  #clipPanel .nh .x svg { width: 16px; height: 16px; }
+  #clipPanel section { padding: 10px 16px; border-bottom: 1px solid #eef0f4; display: grid; gap: 8px; }
+  #clipPanel section:last-child { border-bottom: 0; }
+  #clipPanel h4 { margin: 0; font-size: 12px; color: var(--sub); font-weight: 600; }
+  #clipPanel textarea { width: 100%; box-sizing: border-box; min-height: 72px; resize: vertical; font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+  #clipPanel .row { display: flex; flex-wrap: wrap; gap: 6px; }
+  #clipPanel .row button { border: 1px solid var(--line); background: #f7f8fa; color: var(--text); border-radius: 7px; padding: 5px 10px; font: inherit; cursor: pointer; }
+  #clipPanel .row button:hover { background: #eef1f6; }
+  #clipPanel .row button.pri { background: var(--accent, #2563eb); border-color: transparent; color: #fff; }
+  #clipPanel pre { margin: 0; max-height: 120px; overflow: auto; white-space: pre-wrap; word-break: break-all; background: #f7f8fa; border-radius: 8px; padding: 8px; font-size: 12px; }
+  #clipPanel .na { color: var(--faint); }
+  #clipBtn.dot::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #f97316; margin-left: -4px; align-self: flex-start; }
   @media (max-width: 760px) { #netBtn .rt { display: none; } #netPanel { top: 52px; right: 8px; } }
 </style>
 </head>
@@ -246,6 +263,7 @@
   <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></symbol>
   <symbol id="i-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
   <symbol id="i-kbd" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M7 15h10"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></symbol>
   <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-9 4 18 3-9h4"/></symbol>
   <symbol id="i-dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
@@ -342,6 +360,7 @@
     <span id="title">未连接</span><span id="mode" hidden></span><span id="stat"></span>
     <span class="spacer"></span>
     <button class="btn" id="netBtn" hidden title="连接信息"><span class="sig" id="netBars"><i></i><i></i><i></i><i></i></span><span class="rt" id="netRtt">—</span></button>
+    <button class="btn" id="clipBtn" hidden title="剪贴板、输入文字、组合键"><svg><use href="#i-clip"/></svg><span class="lbl">剪贴板</span></button>
     <button class="btn" id="kbd" hidden title="弹出键盘"><svg><use href="#i-kbd"/></svg><span class="lbl">键盘</span></button>
     <button class="btn" id="zoomreset" hidden>1:1</button>
     <button class="btn" id="fs" title="全屏"><svg><use href="#i-full"/></svg><span class="lbl">全屏</span></button>
@@ -349,6 +368,27 @@
   </div>
   <input id="kin" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="position:fixed;left:-1000px;top:0;opacity:0;width:1px;height:1px">
   <div id="netPanel" hidden></div>
+  <div id="clipPanel" hidden>
+    <div class="nh">剪贴板与输入<button class="x" id="clipX" title="关闭"><svg><use href="#i-x"/></svg></button></div>
+    <section>
+      <h4>发送到远端</h4>
+      <textarea id="clipText" placeholder="在这里输入或粘贴文字（支持中文）"></textarea>
+      <div class="row">
+        <button class="pri" id="clipType" title="在远端光标处直接输入这段文字">输入到远端</button>
+        <button id="clipPaste" title="写入远端剪贴板并按一次粘贴">粘贴到远端</button>
+        <button id="clipSet" title="只写入远端剪贴板">写入远端剪贴板</button>
+      </div>
+    </section>
+    <section>
+      <h4>远端剪贴板</h4>
+      <pre id="clipRemote" class="na">远端复制的文字会显示在这里</pre>
+      <div class="row"><button id="clipCopy" disabled>复制到本机</button></div>
+    </section>
+    <section>
+      <h4>组合键</h4>
+      <div class="row" id="combos"></div>
+    </section>
+  </div>
   <div id="stage">
     <div id="empty"><div class="spin"></div><div id="emptyTxt">正在连接…</div></div>
     <video id="vid" autoplay playsinline muted tabindex="0" hidden></video>
@@ -686,11 +726,12 @@ function stopShell() {
 }
 window.addEventListener('resize', () => { if (fit && term) fit.fit(); });
 
-let curDev = {};
+let curDev = {}, kickMsg = '';
 function connect(id, name, kind = 'desktop', domain = '') {
   disconnect();
   jpegFrames = 0;
-  curDev = { id, domain };
+  curDev = { id, domain, kind, os: (devices.find(d => d.id === id) || {}).os || '' };
+  kickMsg = '';
   store.set('recent', [id, ...store.get('recent', []).filter(x => x !== id)].slice(0, 20));
   $('#session').hidden = false;
   $('#emptyTxt').textContent = '正在连接…';
@@ -702,17 +743,34 @@ function connect(id, name, kind = 'desktop', domain = '') {
   $('#title').textContent = name || id;
   ws.onopen = () => {
     $('#close').hidden = false;
-    if (kind === 'shell') { $('#kbd').hidden = true; return startShell(); }
+    if (kind === 'shell') { $('#kbd').hidden = true; $('#clipBtn').hidden = true; return startShell(); }
+    $('#clipBtn').hidden = false;
     $('#kbd').hidden = !isTouch;
     zoom = { s: 1, x: 0, y: 0 }; applyZoom();
-    const forceJpeg = new URLSearchParams(location.search).has('jpeg');
-    forceJpeg ? fallbackToJpeg('URL 指定 ?jpeg') : startWebRTC().catch(e => fallbackToJpeg(e));
+    startDesktop();
   };
   ws.onmessage = async ev => {
     if (typeof ev.data === 'string') {
       const m = JSON.parse(ev.data);
       if (liveOnMessage(m)) return;
       if (m.type === 'error') alert(m.msg);
+      else if (m.type === 'clipboard') onRemoteClipboard(m.text);
+      // 被控端策略为“需确认”：等待对方点允许；允许后重新发起连接
+      else if (m.type === 'access_pending') {
+        if (curDev.kind === 'shell') { term && term.write('\r\n\x1b[90m[' + (m.msg || '等待对方确认…') + ']\x1b[0m\r\n'); return; }
+        clearTimeout(fallbackTimer);
+        if (pc) { pc.close(); pc = null; }
+        setMode('');
+        $('#emptyTxt').textContent = m.msg || '等待对方确认…'; $('#empty').querySelector('.spin').hidden = false;
+      } else if (m.type === 'access_granted') {
+        if (curDev.kind === 'shell') { stopShell(); startShell(); } else startDesktop();
+      } else if (m.type === 'kicked') {   // 被控端断开、拒绝或禁止了远程控制
+        kickMsg = m.msg || '对方已断开远程控制';
+        if (mode === 'shell' && term) term.write('\r\n\x1b[90m[' + kickMsg + ']\x1b[0m\r\n');
+        clearTimeout(fallbackTimer);
+        if (pc) { pc.close(); pc = null; }
+        const w = ws; if (w) w.close();
+      }
       else if (m.type === 'shell_data' && m.sid === shellSid && term) term.write(b64dec(m.data));
       else if (m.type === 'shell_exit' && m.sid === shellSid && term) term.write('\r\n\x1b[90m[会话已结束]\x1b[0m\r\n');
       else if (m.type === 'agent_reconnected' && mode === 'shell') { term && term.write('\r\n\x1b[90m[设备已重连，重新打开终端]\x1b[0m\r\n'); stopShell(); startShell(); }
@@ -739,13 +797,20 @@ function connect(id, name, kind = 'desktop', domain = '') {
   ws.onclose = () => {
     if (ws !== sock) return;   // 已主动断开或已换到别的设备
     $('#title').textContent = (name || id) + '（已断开）';
-    $('#close').hidden = true; $('#kbd').hidden = true;
-    if (mode !== 'shell') { setMode(''); $('#emptyTxt').textContent = '连接已断开'; $('#empty').querySelector('.spin').hidden = true; }
+    $('#close').hidden = true; $('#kbd').hidden = true; $('#clipBtn').hidden = true; $('#clipPanel').hidden = true;
+    if (mode !== 'shell') { setMode(''); $('#emptyTxt').textContent = kickMsg || '连接已断开'; $('#empty').querySelector('.spin').hidden = true; }
+    if (kickMsg) hint(kickMsg);
   };
 }
 
+function startDesktop() {
+  const forceJpeg = new URLSearchParams(location.search).has('jpeg');
+  forceJpeg ? fallbackToJpeg('URL 指定 ?jpeg') : startWebRTC().catch(e => fallbackToJpeg(e));
+}
 function disconnect() {
+  if (mode === 'webrtc' || mode === 'jpeg') wsSend({ type: 'release_all' });
   stopShell();
+  $('#clipBtn').hidden = true; $('#clipPanel').hidden = true;
   clearTimeout(fallbackTimer);
   if (pc) { pc.close(); pc = null; }
   if (ws) { const w = ws; ws = null; w.close(); }
@@ -761,16 +826,56 @@ $('#logout').onclick = async e => { e.preventDefault(); disconnect(); await fetc
 
 // 键鼠输入：两种画面共用，坐标归一化
 function pos(el, e) { const r = el.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }; }
-const BTN = ['left', 'middle', 'right'];
+const BTN = ['left', 'middle', 'right', 'back', 'forward'];
+// 控制端是 Mac、被控端不是 Mac 时，⌘ 当作 Ctrl（⌘C/⌘V 在 Windows/Linux 上即 Ctrl+C/Ctrl+V）
+const isMacCtl = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+function keyMsg(type, e) {
+  let key = e.key, code = e.code;
+  if (isMacCtl && curDev.os && curDev.os !== 'macos') {
+    if (code === 'MetaLeft') code = 'ControlLeft'; else if (code === 'MetaRight') code = 'ControlRight';
+    if (key === 'Meta') key = 'Control';
+  }
+  return { type, key, code };
+}
+// 粘贴：本机 Ctrl/⌘+V 时不直接转发按键，而是等浏览器的 paste 事件拿到本机剪贴板文字，
+// 写入远端剪贴板后由被控端按一次粘贴键；拿不到文字（如粘贴的是图片）就照常转发按键
+let pasteArmed = null;
+const isPasteKey = e => e.code === 'KeyV' && (isMacCtl ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey;
+document.addEventListener('paste', e => {
+  if (!pasteArmed || $('#session').hidden) return;
+  const text = e.clipboardData && e.clipboardData.getData('text/plain');
+  const ev = pasteArmed; pasteArmed = null; clearTimeout(ev.timer);
+  e.preventDefault();
+  if (text) { wsSend({ type: 'clipboard_set', text, paste: true }); hint('已粘贴本机剪贴板'); }
+  else { wsSend(keyMsg('key_down', ev.e)); wsSend(keyMsg('key_up', ev.e)); }
+});
 for (const el of [vid, cv]) {
-  let lastMove = 0;
+  let lastMove = 0, wAcc = { x: 0, y: 0 };
   el.addEventListener('mousemove', e => { const t = performance.now(); if (t - lastMove < 16) return; lastMove = t; wsSend({ type: 'mouse_move', ...pos(el, e) }); });
   el.addEventListener('mousedown', e => { el.focus(); wsSend({ type: 'mouse_move', ...pos(el, e) }); wsSend({ type: 'mouse_down', button: BTN[e.button] || 'left' }); e.preventDefault(); });
   el.addEventListener('mouseup', e => { wsSend({ type: 'mouse_up', button: BTN[e.button] || 'left' }); e.preventDefault(); });
   el.addEventListener('contextmenu', e => e.preventDefault());
-  el.addEventListener('wheel', e => { wsSend({ type: 'wheel', dx: Math.sign(e.deltaX), dy: Math.sign(e.deltaY) }); e.preventDefault(); }, { passive: false });
-  el.addEventListener('keydown', e => { wsSend({ type: 'key_down', key: e.key, code: e.code }); e.preventDefault(); });
-  el.addEventListener('keyup', e => { wsSend({ type: 'key_up', key: e.key, code: e.code }); e.preventDefault(); });
+  // 滚轮：按滚动量累计，约 100 像素（一格）为一步，触控板的细小滚动也不会丢
+  el.addEventListener('wheel', e => {
+    const k = e.deltaMode === 1 ? 1 / 3 : e.deltaMode === 2 ? 3 : 1 / 100;
+    wAcc.x += e.deltaX * k; wAcc.y += e.deltaY * k;
+    const dx = Math.trunc(wAcc.x), dy = Math.trunc(wAcc.y);
+    if (dx || dy) { wAcc.x -= dx; wAcc.y -= dy; wsSend({ type: 'wheel', dx, dy }); }
+    e.preventDefault();
+  }, { passive: false });
+  el.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if (isPasteKey(e) && !e.repeat) {   // 不 preventDefault，让浏览器触发 paste 事件
+      const ev = { e: { key: e.key, code: e.code } };
+      ev.timer = setTimeout(() => { if (pasteArmed === ev) { pasteArmed = null; wsSend(keyMsg('key_down', ev.e)); wsSend(keyMsg('key_up', ev.e)); } }, 400);
+      pasteArmed = ev;
+      return;
+    }
+    wsSend(keyMsg('key_down', e)); e.preventDefault();
+  });
+  el.addEventListener('keyup', e => { if (e.isComposing) return; if (!(e.code === 'KeyV' && pasteArmed)) wsSend(keyMsg('key_up', e)); e.preventDefault(); });
+  // 失焦（切到别的窗口、点工具栏）时松开远端所有按键，避免 Ctrl/Shift 卡住
+  el.addEventListener('blur', () => wsSend({ type: 'release_all' }));
 }
 
 // ===== 手机触控 =====
@@ -882,6 +987,53 @@ kin.addEventListener('keydown', e => {
   const special = ['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
   if (special.includes(e.key)) { e.preventDefault(); tapKey(e.key); }
 });
+
+// ===== 剪贴板、文字输入、组合键 =====
+let remoteClip = '';
+const clipPanel = $('#clipPanel');
+$('#clipBtn').onclick = () => { clipPanel.hidden = !clipPanel.hidden; $('#clipBtn').classList.remove('dot'); if (!clipPanel.hidden) $('#clipText').focus(); };
+$('#clipX').onclick = () => { clipPanel.hidden = true; (mode === 'jpeg' ? cv : vid).focus(); };
+const clipVal = () => $('#clipText').value;
+$('#clipType').onclick = () => { if (clipVal()) { wsSend({ type: 'type_text', text: clipVal() }); hint('已输入到远端'); } };
+$('#clipPaste').onclick = () => { if (clipVal()) { wsSend({ type: 'clipboard_set', text: clipVal(), paste: true }); hint('已粘贴到远端'); } };
+$('#clipSet').onclick = () => { if (clipVal()) { wsSend({ type: 'clipboard_set', text: clipVal() }); hint('已写入远端剪贴板'); } };
+// 本机剪贴板写入：安全上下文用 Clipboard API；HTTP 访问时用隐藏输入框 + execCommand（需要用户点击）
+function copyLocal(text) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;left:-1000px;top:0';
+  document.body.appendChild(t); t.select();
+  const ok = document.execCommand('copy'); t.remove();
+  return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'));
+}
+$('#clipCopy').onclick = () => copyLocal(remoteClip).then(() => hint('已复制到本机剪贴板'), () => hint('复制失败，请手动选择文字复制'));
+function onRemoteClipboard(text) {
+  if (typeof text !== 'string') return;
+  remoteClip = text;
+  const pre = $('#clipRemote'); pre.textContent = text; pre.classList.remove('na');
+  $('#clipCopy').disabled = false;
+  // 页面在前台且是安全上下文时直接同步到本机剪贴板，否则在按钮上提示
+  if (navigator.clipboard && window.isSecureContext && document.hasFocus()) {
+    navigator.clipboard.writeText(text).then(() => hint('远端剪贴板已同步到本机'), () => { if (clipPanel.hidden) $('#clipBtn').classList.add('dot'); });
+  } else if (clipPanel.hidden) { $('#clipBtn').classList.add('dot'); hint('远端剪贴板有新内容，点“剪贴板”复制'); }
+}
+// 浏览器会拦截的组合键，用按钮发送（Win/⌘ 键按被控端系统显示）
+const COMBOS = [
+  ['Win / ⌘', [['Meta', 'MetaLeft']]],
+  ['Alt+Tab', [['Alt', 'AltLeft'], ['Tab', 'Tab']]],
+  ['Alt+F4', [['Alt', 'AltLeft'], ['F4', 'F4']]],
+  ['Ctrl+Shift+Esc', [['Control', 'ControlLeft'], ['Shift', 'ShiftLeft'], ['Escape', 'Escape']]],
+  ['Ctrl+Alt+T', [['Control', 'ControlLeft'], ['Alt', 'AltLeft'], ['t', 'KeyT']]],
+  ['PrtSc', [['PrintScreen', 'PrintScreen']]],
+  ['F11', [['F11', 'F11']]],
+];
+for (const [label, keys] of COMBOS) {
+  const b = document.createElement('button'); b.textContent = label;
+  b.onclick = () => {
+    for (const [key, code] of keys) wsSend({ type: 'key_down', key, code });
+    for (const [key, code] of [...keys].reverse()) wsSend({ type: 'key_up', key, code });
+  };
+  $('#combos').appendChild(b);
+}
 
 // ===== 远程状态面板 =====
 // 数据来源：浏览器 WebRTC getStats（网络延时、丢包、帧率、码率、解码）+ Agent 每秒上报的 agent_stats

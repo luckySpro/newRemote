@@ -55,6 +55,11 @@ docs/rust-server/  服务端 Rust 化的计划、决策、进度
 - 查看端 → Agent：`webrtc_offer{sid,offer}`、`start`（JPEG 兜底）、`mouse_move{x,y 归一化}`、`mouse_down/up{button}`、`wheel{dx,dy}`、`key_down/up{key}`、`shell_open/input/resize/close{sid}`
 - Agent → 查看端：`webrtc_answer|webrtc_error{sid}`、`shell_data{sid,data(base64)}`、`shell_exit`；二进制帧 = JPEG
 - 服务端 → 查看端：`agent_reconnected`、`session_info{agent_ip,viewer_ip}`；最后一个查看者离开 → 向 Agent 发 `stop`
+- 键盘按物理键位：`key_down/up{key,code}`（code 为 KeyboardEvent.code，Agent 优先按 code 映射，旧控制端只发 key 时按 key 兜底）；Mac 控制非 Mac 时网页把 ⌘ 换成 Ctrl；
+  `type_text{text}` 直接输入文字（中文）；`release_all` 松开所有按键（失焦/断开时）
+- 剪贴板：查看端 → Agent `clipboard_set{text,paste}`（paste=true 写入后按一次粘贴键）；Agent → 查看端 `clipboard{text}`（有画面会话时每秒检查，变化才发，开始查看前的内容不发）
+- 被控策略 `--access auto|ask|deny`（默认 auto，2026-12-02 Micky 确认，仅通知不确认）：ask/deny 下控制类消息先被拦截，Agent 发 `access_pending` / `access_granted`；
+  Agent → 服务端 `kick_viewers{msg}`（本机状态页“断开所有控制”、拒绝、禁止）→ 服务端向查看端发 `kicked{msg}` 后 1.5 秒断开
 - 远程状态面板：查看端每 2 秒发 `view_stats{sid,mode,channel,rtt_ms,fps,kbps,loss,...}`（服务端旁路记下供 `/api/sessions`，并转给 Agent 显示在本机状态页）；
   `latency_probe{t,pid}` → Agent 回 `latency_echo`（JPEG/终端模式测延时）；Agent 每秒发 `agent_stats{sid,stats,info}`；
   服务端 → Agent：`viewer_join{vid,user,ip}`、`viewer_leave{vid}`
