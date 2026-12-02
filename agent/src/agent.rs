@@ -3,7 +3,7 @@
 
 use crate::stats::{self, Local, StreamStats};
 use crate::notify::{self, Access};
-use crate::{capture, clipboard, files, input, service, shell, status, webrtc};
+use crate::{capture, clipboard, desktop, files, input, service, shell, status, webrtc};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -21,6 +21,8 @@ struct Config {
     quality: u8,
     bitrate_kbps: u32,
     background: bool,
+    /// 桌面模式：本机页面启动后用浏览器打开
+    open: bool,
     desktop: bool,
     status_port: u16,
     os_version: String,
@@ -48,6 +50,7 @@ fn parse_args(raw: &[String]) -> Config {
         quality: 60,
         bitrate_kbps: 2500,
         background: false,
+        open: false,
         desktop: false,
         status_port: status::DEFAULT_PORT,
         os_version: String::new(),
@@ -56,6 +59,10 @@ fn parse_args(raw: &[String]) -> Config {
     while let Some(a) = args.next() {
         if a == "--background" {
             c.background = true;
+            continue;
+        }
+        if a == "--open" {
+            c.open = true;
             continue;
         }
         let v = args.next().unwrap_or_default();
@@ -487,6 +494,16 @@ async fn session(
                         ask_gen += 1;
                         if let Err(e) = sink.send(kick("被控端已断开远程控制")).await { break Err(e.into()); }
                     }
+                    // 桌面版修改了服务器设置：结束本次连接，按新设置重连
+                    status::Ctl::Reload => {
+                        println!("设置已修改，重新连接");
+                        if !streams.is_empty() || local.lock().unwrap().viewers.len() > 0 {
+                            let _ = sink.send(kick("被控端修改了设置，连接已断开")).await;
+                        }
+                        let _ = input_tx.send(input::InputEvent::ReleaseAll);
+                        let _ = sink.close().await;
+                        break Ok(());
+                    }
                 }
             }
             Some(text) = out_rx.recv() => {
@@ -568,6 +585,7 @@ pub fn usage() -> ! {
          rdesk-agent install --server ... --token ... [--name 名称]   安装为开机自启服务\n  \
          rdesk-agent uninstall                                     卸载服务\n  \
          rdesk-agent console [--server ...]                        打开管理控制台\n  \
+         rdesk-agent desktop                                       桌面版：后台运行并在浏览器打开本机界面（不带参数双击运行同此）\n  \
          rdesk-agent status [--status-port 47800]                  查看本机实时远程状态（也可浏览器打开 http://127.0.0.1:47800/）\n  \
          rdesk-agent server -agent-token 令牌 -admin-pass 密码 ...  运行服务端（-h 查看参数）\n  \
          rdesk-agent version"
@@ -578,6 +596,7 @@ pub fn usage() -> ! {
 /// Agent 子命令入口（run/install/uninstall/console）。
 pub async fn run(cmd: &str, rest: Vec<String>) {
     let mut cfg = parse_args(&rest);
+    let mut desktop_mode = false;
 
     match cmd {
         "run" => {}
@@ -613,10 +632,38 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
             }
             return;
         }
+        "desktop" => {
+            // 已在运行：再次点图标 = 打开界面
+            if desktop::already_running(cfg.status_port).await {
+                if !cfg.background {
+                    desktop::open_url(&format!("http://127.0.0.1:{}/", cfg.status_port));
+                }
+                return;
+            }
+            if !cfg.background {
+                let extra: Vec<String> = if cfg.status_port != status::DEFAULT_PORT {
+                    vec!["--status-port".into(), cfg.status_port.to_string()]
+                } else {
+                    vec![]
+                };
+                match desktop::spawn_background(&extra) {
+                    Ok(()) => {
+                        println!("rdesk 已在后台运行，界面：http://127.0.0.1:{}/（日志：{}）", cfg.status_port, service::log_file().display());
+                        return;
+                    }
+                    // 放不到后台就留在前台运行
+                    Err(e) => {
+                        eprintln!("{e:#}，改为前台运行");
+                        cfg.open = true;
+                    }
+                }
+            }
+            desktop_mode = true;
+        }
         _ => usage(),
     }
 
-    if cfg.token.is_empty() {
+    if !desktop_mode && cfg.token.is_empty() {
         eprintln!("缺少 --token（或环境变量 RDESK_AGENT_TOKEN）");
         usage();
     }
@@ -653,20 +700,62 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
         ..Default::default()
     }));
     let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel();
-    status::spawn(cfg.status_port, local.clone(), ctl_tx);
+    status::spawn(cfg.status_port, local.clone(), ctl_tx, desktop_mode, cfg.open);
     println!("被控策略：{}", match cfg.access { Access::Auto => "自动允许（有人连接时通知）", Access::Ask => "每次需本机确认", Access::Deny => "禁止远程控制" });
 
     let input_tx = spawn_input();
     let clip_out = Arc::new(std::sync::Mutex::new(None));
     let clip = Clip { h: clipboard::spawn(clip_out.clone(), input_tx.clone()), out: clip_out };
     let mut backoff = 1u64;
+    let host_name = cfg.name.clone();
     loop {
+        // 桌面版：每次连接前读一次本机页面保存的设置；还没设置时等用户在本机页面填写
+        if desktop_mode {
+            let s = desktop::load();
+            cfg.server = s.server.clone();
+            cfg.token = s.token.clone();
+            cfg.name = if s.name.trim().is_empty() { host_name.clone() } else { s.name.trim().to_string() };
+            cfg.access = Access::parse(&s.access).unwrap_or(Access::Auto);
+            {
+                let mut l = local.lock().unwrap();
+                l.server = cfg.server.clone();
+                l.name = cfg.name.clone();
+                l.access = cfg.access.as_str();
+                l.id = dev.ids.get(&cfg.server).cloned().unwrap_or_default();
+                if !s.configured() {
+                    l.last_error = "尚未设置服务器地址和设备注册令牌".into();
+                }
+            }
+            if !s.configured() {
+                println!("等待在本机页面 http://127.0.0.1:{}/ 填写服务器设置…", cfg.status_port);
+                loop {
+                    match ctl_rx.recv().await {
+                        Some(status::Ctl::Reload) => break,
+                        Some(_) => {}
+                        None => return,
+                    }
+                }
+                continue;
+            }
+        }
         match session(&cfg, &input_tx, &clip, &mut ctl_rx, &local, &mut dev, &state_path).await {
             Ok(()) => { eprintln!("连接关闭"); backoff = 1; }
             Err(e) => eprintln!("连接错误：{e:#}"),
         }
         eprintln!("{backoff}s 后重连…");
-        tokio::time::sleep(Duration::from_secs(backoff)).await;
-        backoff = (backoff * 2).min(60);
+        // 等待重连期间修改了设置：立即按新设置重连
+        let sleep = tokio::time::sleep(Duration::from_secs(backoff));
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                _ = &mut sleep => break,
+                c = ctl_rx.recv() => match c {
+                    Some(status::Ctl::Reload) => { backoff = 0; break; }
+                    Some(_) => {}
+                    None => return,
+                },
+            }
+        }
+        backoff = (backoff * 2).clamp(1, 60);
     }
 }

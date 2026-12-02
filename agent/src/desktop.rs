@@ -1,0 +1,374 @@
+//! 桌面版：双击程序（或从安装包的开始菜单/启动台/应用菜单打开）即进入桌面模式。
+//!   rdesk-agent desktop [--background] [--open]
+//!
+//! - 不带参数直接运行 rdesk-agent（且没有设置 RDESK_AGENT_TOKEN）时等同于 `desktop`。
+//! - 已有实例在运行：只用浏览器打开本机页面 http://127.0.0.1:47800/ 然后退出（再次点图标 = 打开界面）。
+//! - 否则把自己以 `desktop --background --open` 放到后台运行，前台进程立即退出；
+//!   后台进程启动本机页面后打开浏览器。
+//! - 服务器地址、设备注册令牌、设备名、被控策略、开机自启在本机页面里设置，
+//!   保存到系统配置目录的 desktop.json（与设备身份 device.json 同目录），改完立即重连。
+//!
+//! 开机自启（只在用户登录后运行，才能截屏和注入键鼠）：
+//! - Linux：~/.config/autostart/rdesk.desktop（XDG 自启动）
+//! - macOS：~/Library/LaunchAgents/com.rdesk.desktop.plist
+//! - Windows：HKCU\Software\Microsoft\Windows\CurrentVersion\Run 的 rdesk 值
+
+use anyhow::{bail, Context, Result};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+/// 桌面版设置（desktop.json）
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct Settings {
+    #[serde(default)]
+    pub server: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub access: String,
+    #[serde(default)]
+    pub autostart: bool,
+}
+
+impl Settings {
+    pub fn configured(&self) -> bool {
+        !self.server.is_empty() && !self.token.is_empty()
+    }
+}
+
+pub fn settings_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("RDESK_DESKTOP_CONFIG").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    crate::service::state_path(None).with_file_name("desktop.json")
+}
+
+pub fn load() -> Settings {
+    std::fs::read(settings_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// 原子写入（同目录临时文件 + 改名），仅本用户可读（含令牌）
+pub fn save(s: &Settings) -> Result<()> {
+    let path = settings_path();
+    let dir = path.parent().context("配置路径无效")?;
+    std::fs::create_dir_all(dir)?;
+    let tmp = path.with_extension("json.tmp");
+    {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        use std::io::Write;
+        let mut f = o
+            .open(&tmp)
+            .with_context(|| format!("写入 {} 失败", tmp.display()))?;
+        f.write_all(&serde_json::to_vec_pretty(s)?)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, &path).with_context(|| format!("保存 {} 失败", path.display()))?;
+    Ok(())
+}
+
+/// 规范化服务器地址：接受 ws(s)://、http(s)://（换成对应的 ws）或只写主机:端口（按 ws:// 处理）。
+pub fn normalize_server(s: &str) -> Result<String> {
+    let s = s.trim();
+    if s.is_empty() {
+        bail!("请填写服务器地址");
+    }
+    if s.len() > 256 || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("服务器地址格式不正确");
+    }
+    let url = if let Some(r) = s.strip_prefix("https://") {
+        format!("wss://{r}")
+    } else if let Some(r) = s.strip_prefix("http://") {
+        format!("ws://{r}")
+    } else if s.starts_with("ws://") || s.starts_with("wss://") {
+        s.to_string()
+    } else if s.contains("://") {
+        bail!("服务器地址只支持 ws://、wss://、http://、https://");
+    } else {
+        format!("ws://{s}")
+    };
+    let url = url.trim_end_matches('/').to_string();
+    let host = url.split("://").nth(1).unwrap_or("");
+    if host.is_empty() || host.starts_with('/') {
+        bail!("服务器地址缺少主机名");
+    }
+    Ok(url)
+}
+
+/// 用默认浏览器打开网址
+pub fn open_url(url: &str) {
+    let mut cmd;
+    #[cfg(target_os = "macos")]
+    {
+        cmd = Command::new("open");
+        cmd.arg(url);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "", url])
+            .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        cmd = Command::new("xdg-open");
+        cmd.arg(url);
+    }
+    match cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(_) => println!("已在浏览器打开 {url}"),
+        Err(e) => eprintln!("无法打开浏览器（{e}），请手动访问 {url}"),
+    }
+}
+
+/// 本机是否已有 rdesk 在该端口提供本机页面
+pub async fn already_running(port: u16) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let fut = async {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .ok()?;
+        s.write_all(
+            format!(
+                "GET /status.json HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .ok()?;
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await.ok()?;
+        let text = String::from_utf8_lossy(&out);
+        Some(text.starts_with("HTTP/1.1 200") && text.contains("\"server\""))
+    };
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), fut).await,
+        Ok(Some(true))
+    )
+}
+
+/// 把自己放到后台运行（desktop --background --open），前台进程随后退出
+pub fn spawn_background(extra: &[String]) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let mut cmd = Command::new(exe);
+    cmd.args(["desktop", "--background", "--open"])
+        .args(extra)
+        .stdin(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // 独立进程组：关掉启动它的终端也不会被一起结束
+        cmd.process_group(0);
+        let log = crate::service::log_file();
+        let open = || {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+        };
+        match (open(), open()) {
+            (Ok(o), Ok(e)) => {
+                cmd.stdout(o).stderr(e);
+            }
+            _ => {
+                cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP；输出由后台进程自己写入日志文件
+        cmd.creation_flags(0x0800_0000 | 0x0000_0200)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    }
+    cmd.spawn().context("启动后台进程失败")?;
+    Ok(())
+}
+
+/// 开机自启所用的启动程序：AppImage 用 AppImage 文件本身，Windows 优先用无控制台窗口的 rdesk-desktop.exe
+fn launcher() -> Result<(PathBuf, Vec<&'static str>)> {
+    if let Some(p) = std::env::var_os("APPIMAGE").filter(|p| !p.is_empty()) {
+        return Ok((PathBuf::from(p), vec!["desktop", "--background"]));
+    }
+    let exe = std::env::current_exe()?;
+    #[cfg(windows)]
+    {
+        let l = exe.with_file_name("rdesk-desktop.exe");
+        if l.is_file() {
+            return Ok((l, vec!["--background"]));
+        }
+    }
+    Ok((exe, vec!["desktop", "--background"]))
+}
+
+#[cfg(target_os = "macos")]
+fn plist_path() -> PathBuf {
+    home().join("Library/LaunchAgents/com.rdesk.desktop.plist")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn xdg_autostart_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"));
+    base.join("autostart").join("rdesk.desktop")
+}
+
+#[allow(dead_code)]
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 打开/关闭登录后自动启动
+pub fn set_autostart(on: bool) -> Result<()> {
+    let (exe, args) = launcher()?;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let path = xdg_autostart_path();
+        if on {
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            // Exec 字段里的引号与反斜杠按 Desktop Entry 规范转义
+            let q = exe
+                .to_string_lossy()
+                .replace('\\', "\\\\\\\\")
+                .replace('"', "\\\"")
+                .replace('`', "\\`")
+                .replace('$', "\\$");
+            let body = format!(
+                "[Desktop Entry]\nType=Application\nName=rdesk\nComment=rdesk 远程管理客户端\nExec=\"{q}\" {}\nIcon=rdesk\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
+                args.join(" ")
+            );
+            std::fs::write(&path, body)?;
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let path = plist_path();
+        if on {
+            let esc = |s: &str| {
+                s.replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+            };
+            let mut prog = format!("<string>{}</string>", esc(&exe.to_string_lossy()));
+            for a in &args {
+                prog.push_str(&format!("<string>{a}</string>"));
+            }
+            let log = esc(&crate::service::log_file().to_string_lossy());
+            let plist = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.rdesk.desktop</string>
+<key>ProgramArguments</key><array>{prog}</array>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>ProcessType</key><string>Interactive</string>
+<key>StandardOutPath</key><string>{log}</string>
+<key>StandardErrorPath</key><string>{log}</string>
+</dict></plist>
+"#
+            );
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            // 只写文件，下次登录生效；当前已在运行，不在这里 launchctl load 以免启动第二个实例
+            std::fs::write(&path, plist)?;
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        let mut cmd = Command::new("reg");
+        if on {
+            let value = format!("\"{}\" {}", exe.display(), args.join(" "));
+            cmd.args(["add", KEY, "/v", "rdesk", "/t", "REG_SZ", "/d"])
+                .arg(value)
+                .arg("/f");
+        } else {
+            cmd.args(["delete", KEY, "/v", "rdesk", "/f"]);
+        }
+        let out = cmd
+            .creation_flags(0x0800_0000)
+            .output()
+            .context("执行 reg 失败")?;
+        if on && !out.status.success() {
+            bail!(
+                "写入开机启动项失败：{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+    let _ = (exe, args);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_address_is_normalized() {
+        assert_eq!(
+            normalize_server("https://r.example.com/").unwrap(),
+            "wss://r.example.com"
+        );
+        assert_eq!(
+            normalize_server("http://1.2.3.4:8080").unwrap(),
+            "ws://1.2.3.4:8080"
+        );
+        assert_eq!(normalize_server(" wss://a:443 ").unwrap(), "wss://a:443");
+        assert_eq!(
+            normalize_server("10.0.0.2:8080").unwrap(),
+            "ws://10.0.0.2:8080"
+        );
+        assert!(normalize_server("").is_err());
+        assert!(normalize_server("ftp://x").is_err());
+        assert!(normalize_server("ws://").is_err());
+        assert!(normalize_server("a b").is_err());
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let dir = std::env::temp_dir().join(format!("rdesk-desktop-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("desktop.json");
+        std::env::set_var("RDESK_DESKTOP_CONFIG", &path);
+        assert!(!load().configured());
+        let s = Settings {
+            server: "ws://h:8080".into(),
+            token: "t".into(),
+            name: "n".into(),
+            access: "ask".into(),
+            autostart: true,
+        };
+        save(&s).unwrap();
+        assert_eq!(load(), s);
+        assert!(load().configured());
+        std::env::remove_var("RDESK_DESKTOP_CONFIG");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

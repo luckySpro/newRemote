@@ -4,6 +4,7 @@
 //!   rdesk-agent uninstall                          卸载服务
 //!   rdesk-agent console [--server ...]             打开管理控制台（远程管理其它设备）
 //!   rdesk-agent status                             查看本机实时远程状态
+//!   rdesk-agent desktop                            桌面版：后台运行，在浏览器里设置与查看（不带参数双击运行同此）
 //!
 //! 能力：远程桌面（有桌面时，WebRTC/H.264，JPEG 兜底）、远程 Shell（所有平台，含无桌面服务器）。
 
@@ -13,6 +14,8 @@ mod agent;
 mod capture;
 #[cfg(feature = "agent")]
 mod clipboard;
+#[cfg(feature = "agent")]
+mod desktop;
 #[cfg(feature = "agent")]
 mod files;
 #[cfg(feature = "agent")]
@@ -59,6 +62,16 @@ async fn main() {
             std::process::exit(server::run(&rest).await);
         }
     }
+    // 桌面版：不带参数运行（双击程序、从安装包的菜单图标打开）进入桌面模式；
+    // macOS 旧系统从 Finder 启动时会带 -psn_ 参数。设置了 RDESK_AGENT_TOKEN 的仍按 run 运行。
     #[cfg(feature = "agent")]
-    agent::run(&cmd, rest).await;
+    {
+        let no_args = all.iter().all(|a| a.starts_with("-psn_"));
+        let has_env_token = std::env::var("RDESK_AGENT_TOKEN").map(|t| !t.is_empty()).unwrap_or(false);
+        if no_args && !has_env_token {
+            agent::run("desktop", Vec::new()).await;
+            return;
+        }
+        agent::run(&cmd, rest).await;
+    }
 }
