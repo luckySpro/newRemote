@@ -87,25 +87,11 @@ mod native {
                     (y.clamp(0.0, 1.0) * self.h as f64) as i32,
                     Coordinate::Abs,
                 ),
-                InputEvent::MouseDown { button: b } => {
-                    self.enigo.button(button(&b), Direction::Press)
-                }
-                InputEvent::MouseUp { button: b } => {
-                    self.enigo.button(button(&b), Direction::Release)
-                }
+                InputEvent::MouseDown { button: b } => self.enigo.button(button(&b), Direction::Press),
+                InputEvent::MouseUp { button: b } => self.enigo.button(button(&b), Direction::Release),
                 InputEvent::Wheel { dx, dy } => {
-                    let r = if dy != 0 {
-                        self.enigo.scroll(dy, Axis::Vertical)
-                    } else {
-                        Ok(())
-                    };
-                    r.and_then(|_| {
-                        if dx != 0 {
-                            self.enigo.scroll(dx, Axis::Horizontal)
-                        } else {
-                            Ok(())
-                        }
-                    })
+                    let r = if dy != 0 { self.enigo.scroll(dy, Axis::Vertical) } else { Ok(()) };
+                    r.and_then(|_| if dx != 0 { self.enigo.scroll(dx, Axis::Horizontal) } else { Ok(()) })
                 }
                 InputEvent::KeyDown { key: k } => match key(&k) {
                     Some(k) => self.enigo.key(k, Direction::Press),

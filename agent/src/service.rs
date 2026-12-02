@@ -19,11 +19,7 @@ pub const LABEL: &str = "rdesk-agent";
 fn run(cmd: &mut Command) -> Result<()> {
     let out = cmd.output().with_context(|| format!("执行 {cmd:?} 失败"))?;
     if !out.status.success() {
-        bail!(
-            "{cmd:?} 失败：{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        bail!("{cmd:?} 失败：{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     }
     Ok(())
 }
@@ -37,11 +33,7 @@ fn home() -> PathBuf {
 
 #[cfg(unix)]
 fn is_root() -> bool {
-    Command::new("id")
-        .arg("-u")
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
-        .unwrap_or(false)
+    Command::new("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0").unwrap_or(false)
 }
 
 /// 安装目录与程序路径
@@ -59,9 +51,7 @@ fn install_path() -> PathBuf {
     }
     #[cfg(windows)]
     {
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(home);
+        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(home);
         return base.join("rdesk").join("rdesk-agent.exe");
     }
     #[allow(unreachable_code)]
@@ -99,16 +89,11 @@ fn log_path() -> PathBuf {
 pub fn install(run_args: &[String]) -> Result<()> {
     let exe = install_path();
     copy_self(&exe)?;
-    let args: Vec<String> = std::iter::once("run".to_string())
-        .chain(run_args.iter().cloned())
-        .collect();
+    let args: Vec<String> = std::iter::once("run".to_string()).chain(run_args.iter().cloned()).collect();
 
     #[cfg(target_os = "linux")]
     {
-        let quoted: Vec<String> = args
-            .iter()
-            .map(|a| format!("\"{}\"", a.replace('"', "\\\"")))
-            .collect();
+        let quoted: Vec<String> = args.iter().map(|a| format!("\"{}\"", a.replace('"', "\\\""))).collect();
         let exec = format!("\"{}\" {}", exe.display(), quoted.join(" "));
         if is_root() {
             let unit = format!(
@@ -142,11 +127,7 @@ pub fn install(run_args: &[String]) -> Result<()> {
 
     #[cfg(target_os = "macos")]
     {
-        let esc = |s: &str| {
-            s.replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-        };
+        let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
         let mut prog = format!("<string>{}</string>", esc(&exe.to_string_lossy()));
         for a in &args {
             prog.push_str(&format!("<string>{}</string>", esc(a)));
@@ -174,28 +155,16 @@ pub fn install(run_args: &[String]) -> Result<()> {
         std::fs::write(&path, plist)?;
         run(Command::new("launchctl").arg("load").arg("-w").arg(&path))?;
         println!("已安装为登录项服务（LaunchAgent），日志：{}", log.display());
-        println!(
-            "首次运行请在「系统设置 → 隐私与安全性」为以下程序授予“屏幕录制”和“辅助功能”权限："
-        );
+        println!("首次运行请在「系统设置 → 隐私与安全性」为以下程序授予“屏幕录制”和“辅助功能”权限：");
         println!("  {}", exe.display());
     }
 
     #[cfg(windows)]
     {
         let quoted: Vec<String> = args.iter().map(|a| format!("\\\"{}\\\"", a)).collect();
-        let tr = format!(
-            "\\\"{}\\\" {} --background",
-            exe.display(),
-            quoted.join(" ")
-        );
-        let _ = Command::new("schtasks")
-            .args(["/End", "/TN", LABEL])
-            .output();
-        run(Command::new("schtasks")
-            .args([
-                "/Create", "/TN", LABEL, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F", "/TR",
-            ])
-            .arg(&tr))?;
+        let tr = format!("\\\"{}\\\" {} --background", exe.display(), quoted.join(" "));
+        let _ = Command::new("schtasks").args(["/End", "/TN", LABEL]).output();
+        run(Command::new("schtasks").args(["/Create", "/TN", LABEL, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F", "/TR"]).arg(&tr))?;
         run(Command::new("schtasks").args(["/Run", "/TN", LABEL]))?;
         println!("已安装为登录时自动启动的计划任务：{LABEL}");
     }
@@ -208,39 +177,25 @@ pub fn uninstall() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         if is_root() {
-            let _ = Command::new("systemctl")
-                .args(["disable", "--now", "rdesk-agent"])
-                .output();
+            let _ = Command::new("systemctl").args(["disable", "--now", "rdesk-agent"]).output();
             let _ = std::fs::remove_file("/etc/systemd/system/rdesk-agent.service");
             let _ = Command::new("systemctl").arg("daemon-reload").output();
         } else {
-            let _ = Command::new("systemctl")
-                .args(["--user", "disable", "--now", "rdesk-agent"])
-                .output();
+            let _ = Command::new("systemctl").args(["--user", "disable", "--now", "rdesk-agent"]).output();
             let _ = std::fs::remove_file(home().join(".config/systemd/user/rdesk-agent.service"));
-            let _ = Command::new("systemctl")
-                .args(["--user", "daemon-reload"])
-                .output();
+            let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).output();
         }
     }
     #[cfg(target_os = "macos")]
     {
         let path = home().join("Library/LaunchAgents/com.rdesk.agent.plist");
-        let _ = Command::new("launchctl")
-            .arg("unload")
-            .arg("-w")
-            .arg(&path)
-            .output();
+        let _ = Command::new("launchctl").arg("unload").arg("-w").arg(&path).output();
         let _ = std::fs::remove_file(&path);
     }
     #[cfg(windows)]
     {
-        let _ = Command::new("schtasks")
-            .args(["/End", "/TN", LABEL])
-            .output();
-        let _ = Command::new("schtasks")
-            .args(["/Delete", "/TN", LABEL, "/F"])
-            .output();
+        let _ = Command::new("schtasks").args(["/End", "/TN", LABEL]).output();
+        let _ = Command::new("schtasks").args(["/Delete", "/TN", LABEL, "/F"]).output();
     }
     println!("已卸载服务（程序文件保留在 {}）", install_path().display());
     Ok(())
@@ -248,9 +203,7 @@ pub fn uninstall() -> Result<()> {
 
 /// 打开管理控制台：把 ws(s):// 换成 http(s):// 用默认浏览器打开。
 pub fn open_console(server: &str) -> Result<()> {
-    let url = server
-        .replacen("wss://", "https://", 1)
-        .replacen("ws://", "http://", 1);
+    let url = server.replacen("wss://", "https://", 1).replacen("ws://", "http://", 1);
     println!("打开管理控制台：{url}");
     #[cfg(target_os = "macos")]
     run(Command::new("open").arg(&url))?;

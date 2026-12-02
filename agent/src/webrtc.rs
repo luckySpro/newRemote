@@ -37,8 +37,7 @@ fn stun_mapped(sock: &UdpSocket, server: SocketAddr) -> Option<SocketAddr> {
     let mut req = [0u8; 20];
     req[0..2].copy_from_slice(&0x0001u16.to_be_bytes());
     req[4..8].copy_from_slice(&MAGIC.to_be_bytes());
-    let tid: [u8; 12] =
-        std::array::from_fn(|i| (Instant::now().elapsed().subsec_nanos() as usize + i * 31) as u8);
+    let tid: [u8; 12] = std::array::from_fn(|i| (Instant::now().elapsed().subsec_nanos() as usize + i * 31) as u8);
     req[8..20].copy_from_slice(&tid);
     let mut buf = [0u8; 512];
     for _ in 0..3 {
@@ -97,13 +96,8 @@ fn host_ips() -> Vec<IpAddr> {
 }
 
 /// 处理一个 offer：返回 answer，并在后台线程推流，直到 stop 或连接断开。
-pub fn start(
-    offer_json: &serde_json::Value,
-    params: Params,
-    stop: Arc<AtomicBool>,
-) -> anyhow::Result<SdpAnswer> {
-    let offer: SdpOffer =
-        serde_json::from_value(offer_json.clone()).context("解析 SDP offer 失败")?;
+pub fn start(offer_json: &serde_json::Value, params: Params, stop: Arc<AtomicBool>) -> anyhow::Result<SdpAnswer> {
+    let offer: SdpOffer = serde_json::from_value(offer_json.clone()).context("解析 SDP offer 失败")?;
     let mut rtc = Rtc::builder().build(Instant::now());
 
     // 每个网卡一个 UDP socket，各自作为 host 候选
@@ -140,15 +134,8 @@ pub fn start(
             }
         }
     }
-    let answer = rtc
-        .sdp_api()
-        .accept_offer(offer)
-        .context("接受 offer 失败")?;
-    let addrs: Vec<String> = sockets
-        .iter()
-        .filter_map(|s| s.local_addr().ok())
-        .map(|a| a.to_string())
-        .collect();
+    let answer = rtc.sdp_api().accept_offer(offer).context("接受 offer 失败")?;
+    let addrs: Vec<String> = sockets.iter().filter_map(|s| s.local_addr().ok()).map(|a| a.to_string()).collect();
     println!("WebRTC 会话开始，本地候选 {}", addrs.join(", "));
 
     // 编码线程：采集 → 缩放 → H.264（Annex-B）
@@ -203,8 +190,7 @@ fn encode_loop(
         // Retina 等高分屏先缩放，软件编码才跟得上
         if img.width() > MAX_WIDTH {
             let h = img.height() * MAX_WIDTH / img.width();
-            img =
-                image::imageops::resize(&img, MAX_WIDTH, h, image::imageops::FilterType::Triangle);
+            img = image::imageops::resize(&img, MAX_WIDTH, h, image::imageops::FilterType::Triangle);
         }
         // H.264 要求宽高为偶数
         let (w, h) = (img.width() & !1, img.height() & !1);
@@ -215,8 +201,7 @@ fn encode_loop(
             size = Some((w, h));
             force_idr.store(true, Ordering::Relaxed);
         }
-        let yuv =
-            YUVBuffer::from_rgb_source(RgbaSliceU8::new(img.as_raw(), (w as usize, h as usize)));
+        let yuv = YUVBuffer::from_rgb_source(RgbaSliceU8::new(img.as_raw(), (w as usize, h as usize)));
         if force_idr.swap(false, Ordering::Relaxed) {
             enc.force_intra_frame();
         }
@@ -248,10 +233,7 @@ fn pick_h264_pt(rtc: &mut Rtc, mid: Mid) -> Option<Pt> {
         if s.format.packetization_mode == Some(1) {
             score += 2;
         }
-        if matches!(
-            s.format.profile_level_id.map(|v| v >> 8),
-            Some(0x42e0) | Some(0x4200)
-        ) {
+        if matches!(s.format.profile_level_id.map(|v| v >> 8), Some(0x42e0) | Some(0x4200)) {
             score += 1;
         }
         if best.map_or(true, |(b, _)| score > b) {
@@ -268,10 +250,7 @@ fn rtc_loop(
     force_idr: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
-    let locals: Vec<SocketAddr> = sockets
-        .iter()
-        .map(|s| s.local_addr())
-        .collect::<Result<_, _>>()?;
+    let locals: Vec<SocketAddr> = sockets.iter().map(|s| s.local_addr()).collect::<Result<_, _>>()?;
     let mut buf = vec![0u8; 2000];
     let mut video: Option<(Mid, Pt)> = None;
     let start = Instant::now();
@@ -297,9 +276,7 @@ fn rtc_loop(
                     }
                 }
                 Output::Event(ev) => match ev {
-                    Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
-                        return Ok(())
-                    }
+                    Event::IceConnectionStateChange(IceConnectionState::Disconnected) => return Ok(()),
                     Event::Connected => {
                         connected = true;
                         println!("WebRTC 已连接");
@@ -322,9 +299,7 @@ fn rtc_loop(
             if let (true, Some((mid, pt))) = (connected, video) {
                 let ticks = (at - start).as_micros() as u64 * 9 / 100; // 90kHz
                 if let Some(w) = rtc.writer(mid) {
-                    if let Err(e) =
-                        w.write(pt, at, MediaTime::new(ticks, Frequency::NINETY_KHZ), data)
-                    {
+                    if let Err(e) = w.write(pt, at, MediaTime::new(ticks, Frequency::NINETY_KHZ), data) {
                         eprintln!("写入视频失败：{e}");
                     }
                 }
@@ -348,9 +323,7 @@ fn rtc_loop(
                             },
                         ))?;
                     }
-                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                        break
-                    }
+                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
                     Err(e) if e.kind() == ErrorKind::ConnectionReset => break, // Windows ICMP 不可达
                     Err(e) => return Err(e.into()),
                 }
