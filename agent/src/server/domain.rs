@@ -1,0 +1,841 @@
+//! 域（公司/团队）：自助注册、成员认证、设备归属。移植自 Go 版 domain.go，数据文件互通。
+//!
+//!   - 任何人可注册一个域（-allow-register=false 时仅系统管理员可创建），注册者成为域所有者。
+//!   - 新成员凭所有者/管理员生成的邀请码加入；成员登录时填写 域 + 用户名 + 密码。
+//!   - 每个域有一个“设备注册令牌”（形如 d.<域>.<随机串>），Agent 用它代替全局 -agent-token
+//!     连接即自动归入该域：rdesk-agent --token d.acme.xxxx。
+//!   - 域成员只能看到、连接本域设备；系统管理员（-admin-user）可看到全部设备和域。
+//!
+//! 数据以 JSON 文件持久化（原子写入，权限 0600）。密码用 PBKDF2-SHA256（210000 次）加盐哈希，
+//! 邀请码只保存 SHA-256 摘要。
+
+use super::ts::{Ts, HOUR};
+use super::util::ct_eq;
+use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+use base64::Engine;
+use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+pub const ROLE_OWNER: &str = "owner"; // 所有者：唯一，可管理一切（含调整角色）
+pub const ROLE_ADMIN: &str = "admin"; // 管理员：邀请/移除成员、查看与轮换设备注册令牌
+pub const ROLE_MEMBER: &str = "member"; // 成员：查看并远程使用域内设备
+
+const PBKDF2_ITER: u32 = 210_000;
+const MIN_PASS_LEN: usize = 8;
+const ENROLL_PREFIX: &str = "d.";
+const MAX_INVITE_HOURS: i64 = 24 * 30;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DomainError {
+    DomainExists,
+    NoDomain,
+    BadDomainId,
+    BadUsername,
+    WeakPassword,
+    UserExists,
+    NoUser,
+    BadLogin,
+    BadInvite,
+    Forbidden,
+    BadRole,
+    OwnerImmortal,
+    Io,
+}
+
+impl std::fmt::Display for DomainError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use DomainError::*;
+        f.write_str(match self {
+            DomainExists => "该域名已被注册",
+            NoDomain => "域不存在",
+            BadDomainId => "域标识只能用小写字母、数字和连字符，2-32 位，且以字母或数字开头",
+            BadUsername => "用户名只能用字母、数字和 _ . @ -，最长 64 位",
+            WeakPassword => "密码至少 8 位",
+            UserExists => "用户名已存在",
+            NoUser => "用户不存在",
+            BadLogin => "域、用户名或密码错误",
+            BadInvite => "邀请码无效或已过期",
+            Forbidden => "权限不足",
+            BadRole => "无效的角色",
+            OwnerImmortal => "不能移除域所有者或修改其角色",
+            Io => "服务器内部错误",
+        })
+    }
+}
+
+pub type Result<T> = std::result::Result<T, DomainError>;
+
+/// Go 的 nil 切片序列化为 null，读取时当作空。
+fn null_as_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct DomainUser {
+    pub username: String,
+    pub role: String,
+    pub salt: String,
+    pub hash: String,
+    pub created: Ts,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Invite {
+    pub id: String,
+    pub code_hash: String,
+    pub role: String,
+    pub expires: Ts,
+    pub remaining: i64, // 剩余可用次数
+    pub created_by: String,
+    pub created: Ts,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Domain {
+    pub id: String,
+    pub name: String,
+    pub enroll_secret: String,
+    pub created: Ts,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub users: BTreeMap<String, DomainUser>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub invites: Vec<Invite>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct FileFormat {
+    #[serde(default)]
+    version: u32,
+    #[serde(default, deserialize_with = "null_as_default")]
+    domains: BTreeMap<String, Domain>,
+}
+
+/// 线程安全；所有修改立即落盘。path 为 None 时仅保存在内存（测试用）。
+pub struct DomainStore {
+    path: Option<PathBuf>,
+    domains: Mutex<BTreeMap<String, Domain>>,
+    clock_offset: AtomicI64, // 测试用：时钟偏移（秒）
+}
+
+pub fn rand_token(n: usize) -> String {
+    let mut b = vec![0u8; n];
+    getrandom::getrandom(&mut b).expect("系统随机数不可用");
+    URL_SAFE_NO_PAD.encode(b)
+}
+
+fn sha256_hex(s: &str) -> String {
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// 与 Go 一致：salt 字符串按原始字节使用，结果为无填充标准 base64。
+fn hash_password(pass: &str, salt: &str) -> String {
+    let mut out = [0u8; 32];
+    pbkdf2::pbkdf2_hmac::<Sha256>(pass.as_bytes(), salt.as_bytes(), PBKDF2_ITER, &mut out);
+    STANDARD_NO_PAD.encode(out)
+}
+
+fn new_user(name: &str, role: &str, pass: &str, now: Ts) -> DomainUser {
+    let salt = rand_token(16);
+    DomainUser {
+        username: name.into(),
+        role: role.into(),
+        hash: hash_password(pass, &salt),
+        salt,
+        created: now,
+    }
+}
+
+fn valid_role(r: &str) -> bool {
+    r == ROLE_ADMIN || r == ROLE_MEMBER
+}
+
+/// 角色权重，用于比较“谁能管谁”。
+pub fn role_rank(r: &str) -> u8 {
+    match r {
+        ROLE_OWNER => 3,
+        ROLE_ADMIN => 2,
+        ROLE_MEMBER => 1,
+        _ => 0,
+    }
+}
+
+/// `^[a-z0-9][a-z0-9-]{1,31}$`
+fn valid_domain_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    (2..=32).contains(&b.len())
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+/// `^[A-Za-z0-9_.@-]{1,64}$`
+fn valid_username(u: &str) -> bool {
+    (1..=64).contains(&u.len())
+        && u.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.@-".contains(&c))
+}
+
+fn check_creds(user: &str, pass: &str) -> Result<()> {
+    if !valid_username(user) {
+        return Err(DomainError::BadUsername);
+    }
+    if pass.chars().count() < MIN_PASS_LEN {
+        return Err(DomainError::WeakPassword);
+    }
+    Ok(())
+}
+
+/// 统一大小写和首尾空白，登录与注册都用它。
+pub fn normalize_domain_id(id: &str) -> String {
+    id.trim().to_lowercase()
+}
+
+fn enroll_token(d: &Domain) -> String {
+    format!("{ENROLL_PREFIX}{}.{}", d.id, d.enroll_secret)
+}
+
+fn dummy_salt() -> &'static str {
+    static S: OnceLock<String> = OnceLock::new();
+    S.get_or_init(|| rand_token(16))
+}
+
+// ---- 只读视图（不含密码哈希等敏感字段） ----
+
+#[derive(Serialize, Clone, Debug)]
+pub struct MemberView {
+    pub username: String,
+    pub role: String,
+    pub created: Ts,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct InviteView {
+    pub id: String,
+    pub role: String,
+    pub expires: Ts,
+    pub remaining: i64,
+    pub created_by: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct DomainView {
+    pub id: String,
+    pub name: String,
+    pub created: Ts,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<MemberView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub invites: Vec<InviteView>,
+    #[serde(rename = "member_count")]
+    pub count: usize,
+}
+
+impl DomainStore {
+    pub fn open(path: Option<PathBuf>) -> std::result::Result<DomainStore, String> {
+        let mut domains = BTreeMap::new();
+        if let Some(p) = &path {
+            match std::fs::read(p) {
+                Ok(b) => {
+                    let f: FileFormat = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
+                    domains = f.domains;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(DomainStore {
+            path,
+            domains: Mutex::new(domains),
+            clock_offset: AtomicI64::new(0),
+        })
+    }
+
+    pub fn now(&self) -> Ts {
+        Ts::now().add(self.clock_offset.load(Ordering::Relaxed) as i128 * super::ts::SEC)
+    }
+
+    #[cfg(test)]
+    pub fn shift_clock(&self, secs: i64) {
+        self.clock_offset.store(secs, Ordering::Relaxed);
+    }
+
+    fn save(&self, domains: &BTreeMap<String, Domain>) -> Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let write = || -> std::io::Result<()> {
+            #[derive(Serialize)]
+            struct Out<'a> {
+                version: u32,
+                domains: &'a BTreeMap<String, Domain>,
+            }
+            let b = serde_json::to_vec_pretty(&Out {
+                version: 1,
+                domains,
+            })
+            .map_err(std::io::Error::other)?;
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+                }
+            }
+            let tmp = path.with_extension("json.tmp");
+            {
+                let mut o = std::fs::OpenOptions::new();
+                o.write(true).create(true).truncate(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    o.mode(0o600);
+                }
+                use std::io::Write;
+                let mut f = o.open(&tmp)?;
+                f.write_all(&b)?;
+                f.sync_all()?;
+            }
+            std::fs::rename(&tmp, path)
+        };
+        write().map_err(|e| {
+            eprintln!("保存域数据失败：{e}");
+            DomainError::Io
+        })
+    }
+
+    /// 创建新域，注册者成为所有者。
+    pub fn register(&self, id: &str, name: &str, owner: &str, pass: &str) -> Result<Domain> {
+        let id = normalize_domain_id(id);
+        if !valid_domain_id(&id) {
+            return Err(DomainError::BadDomainId);
+        }
+        check_creds(owner, pass)?;
+        let mut name: String = name.trim().to_string();
+        if name.is_empty() {
+            name = id.clone();
+        }
+        let name: String = name.chars().take(64).collect();
+        let now = self.now();
+        let user = new_user(owner, ROLE_OWNER, pass, now); // 哈希较慢，放在锁外
+        let mut ds = self.domains.lock().unwrap();
+        if ds.contains_key(&id) {
+            return Err(DomainError::DomainExists);
+        }
+        let d = Domain {
+            id: id.clone(),
+            name,
+            enroll_secret: rand_token(24),
+            created: now,
+            users: BTreeMap::from([(owner.to_string(), user)]),
+            invites: vec![],
+        };
+        ds.insert(id.clone(), d.clone());
+        if let Err(e) = self.save(&ds) {
+            ds.remove(&id);
+            return Err(e);
+        }
+        Ok(d)
+    }
+
+    /// 校验域成员密码，返回其角色。用户不存在时也做一次等价计算，避免通过耗时探测用户是否存在。
+    pub fn authenticate(&self, domain: &str, user: &str, pass: &str) -> Result<String> {
+        let domain = normalize_domain_id(domain);
+        let found = {
+            let ds = self.domains.lock().unwrap();
+            ds.get(&domain)
+                .and_then(|d| d.users.get(user))
+                .map(|u| (u.salt.clone(), u.hash.clone(), u.role.clone()))
+        };
+        let salt = found.as_ref().map(|f| f.0.as_str()).unwrap_or(dummy_salt());
+        let got = hash_password(pass, salt);
+        match found {
+            Some((_, want, role)) if ct_eq(got.as_bytes(), want.as_bytes()) => Ok(role),
+            _ => Err(DomainError::BadLogin),
+        }
+    }
+
+    /// 返回成员当前角色；用户被移除后返回 None，已签发的会话随即失效。
+    pub fn role(&self, domain: &str, user: &str) -> Option<String> {
+        self.domains
+            .lock()
+            .unwrap()
+            .get(domain)?
+            .users
+            .get(user)
+            .map(|u| u.role.clone())
+    }
+
+    #[cfg(test)]
+    pub fn exists(&self, domain: &str) -> bool {
+        self.domains.lock().unwrap().contains_key(domain)
+    }
+
+    /// 在锁内执行：校验操作者存在且角色不低于 min。
+    fn with_actor<T>(
+        &self,
+        domain: &str,
+        actor: &str,
+        min: &str,
+        f: impl FnOnce(&mut Domain, &str) -> Result<T>,
+    ) -> Result<(T, std::sync::MutexGuard<'_, BTreeMap<String, Domain>>)> {
+        let mut ds = self.domains.lock().unwrap();
+        let d = ds.get_mut(domain).ok_or(DomainError::NoDomain)?;
+        let role = match d.users.get(actor) {
+            Some(u) if role_rank(&u.role) >= role_rank(min) => u.role.clone(),
+            _ => return Err(DomainError::Forbidden),
+        };
+        let v = f(d, &role)?;
+        Ok((v, ds))
+    }
+
+    fn prune_invites(d: &mut Domain, now: Ts) {
+        d.invites.retain(|i| i.remaining > 0 && now < i.expires);
+    }
+
+    /// 生成邀请码（明文只返回这一次）。管理员只能邀请成员，所有者可邀请管理员。
+    pub fn create_invite(
+        &self,
+        domain: &str,
+        actor: &str,
+        role: &str,
+        hours: i64,
+        uses: i64,
+    ) -> Result<(String, Invite)> {
+        if !valid_role(role) {
+            return Err(DomainError::BadRole);
+        }
+        let hours = if hours <= 0 || hours > MAX_INVITE_HOURS {
+            7 * 24
+        } else {
+            hours
+        };
+        let uses = if uses <= 0 || uses > 1000 { 1 } else { uses };
+        let now = self.now();
+        let code = rand_token(12);
+        let (inv, mut ds) = self.with_actor(domain, actor, ROLE_ADMIN, |d, actor_role| {
+            if role_rank(role) >= role_rank(actor_role) && actor_role != ROLE_OWNER {
+                return Err(DomainError::Forbidden);
+            }
+            Self::prune_invites(d, now);
+            let inv = Invite {
+                id: rand_token(6),
+                code_hash: sha256_hex(&code),
+                role: role.into(),
+                expires: now.add(hours as i128 * HOUR),
+                remaining: uses,
+                created_by: actor.into(),
+                created: now,
+            };
+            d.invites.push(inv.clone());
+            Ok(inv)
+        })?;
+        if let Err(e) = self.save(&ds) {
+            if let Some(d) = ds.get_mut(domain) {
+                d.invites.pop();
+            }
+            return Err(e);
+        }
+        Ok((code, inv))
+    }
+
+    pub fn revoke_invite(&self, domain: &str, actor: &str, invite_id: &str) -> Result<()> {
+        let ((), ds) = self.with_actor(domain, actor, ROLE_ADMIN, |d, _| {
+            let i = d
+                .invites
+                .iter()
+                .position(|i| i.id == invite_id)
+                .ok_or(DomainError::BadInvite)?;
+            d.invites.remove(i);
+            Ok(())
+        })?;
+        self.save(&ds)
+    }
+
+    /// 凭邀请码加入域，返回分配的角色。
+    pub fn join(&self, domain: &str, code: &str, user: &str, pass: &str) -> Result<String> {
+        let domain = normalize_domain_id(domain);
+        check_creds(user, pass)?;
+        let h = sha256_hex(code.trim());
+        let now = self.now();
+        let nu = new_user(user, ROLE_MEMBER, pass, now);
+        let mut ds = self.domains.lock().unwrap();
+        let d = ds.get_mut(&domain).ok_or(DomainError::BadInvite)?;
+        Self::prune_invites(d, now);
+        let mut idx = None;
+        for (i, inv) in d.invites.iter().enumerate() {
+            if ct_eq(inv.code_hash.as_bytes(), h.as_bytes()) {
+                idx = Some(i);
+            }
+        }
+        let i = idx.ok_or(DomainError::BadInvite)?;
+        if d.users.contains_key(user) {
+            return Err(DomainError::UserExists);
+        }
+        let role = d.invites[i].role.clone();
+        d.users.insert(
+            user.into(),
+            DomainUser {
+                role: role.clone(),
+                ..nu
+            },
+        );
+        d.invites[i].remaining -= 1;
+        Self::prune_invites(d, now);
+        self.save(&ds)?;
+        Ok(role)
+    }
+
+    /// 移除成员：所有者不可移除；管理员只能移除普通成员。
+    pub fn remove_member(&self, domain: &str, actor: &str, user: &str) -> Result<()> {
+        let ((), ds) = self.with_actor(domain, actor, ROLE_ADMIN, |d, actor_role| {
+            let u = d.users.get(user).ok_or(DomainError::NoUser)?;
+            if u.role == ROLE_OWNER {
+                return Err(DomainError::OwnerImmortal);
+            }
+            if role_rank(&u.role) >= role_rank(actor_role) {
+                return Err(DomainError::Forbidden);
+            }
+            d.users.remove(user);
+            Ok(())
+        })?;
+        self.save(&ds)
+    }
+
+    /// 仅所有者可调整成员角色（admin/member）。
+    pub fn set_role(&self, domain: &str, actor: &str, user: &str, role: &str) -> Result<()> {
+        if !valid_role(role) {
+            return Err(DomainError::BadRole);
+        }
+        let ((), ds) = self.with_actor(domain, actor, ROLE_OWNER, |d, _| {
+            let u = d.users.get_mut(user).ok_or(DomainError::NoUser)?;
+            if u.role == ROLE_OWNER {
+                return Err(DomainError::OwnerImmortal);
+            }
+            u.role = role.into();
+            Ok(())
+        })?;
+        self.save(&ds)
+    }
+
+    /// 成员修改自己的密码。
+    pub fn change_password(&self, domain: &str, user: &str, old: &str, new: &str) -> Result<()> {
+        self.authenticate(domain, user, old)?;
+        check_creds(user, new)?;
+        let salt = rand_token(16);
+        let hash = hash_password(new, &salt);
+        let mut ds = self.domains.lock().unwrap();
+        let d = ds.get_mut(domain).ok_or(DomainError::NoDomain)?;
+        let u = d.users.get_mut(user).ok_or(DomainError::NoUser)?;
+        u.salt = salt;
+        u.hash = hash;
+        self.save(&ds)
+    }
+
+    /// 返回设备注册令牌（管理员及以上可见）。
+    pub fn enroll_token(&self, domain: &str, actor: &str) -> Result<String> {
+        self.with_actor(domain, actor, ROLE_ADMIN, |d, _| Ok(enroll_token(d)))
+            .map(|(t, _)| t)
+    }
+
+    /// 轮换设备注册令牌：旧令牌立即失效（已在线设备不受影响，重连时需新令牌）。
+    pub fn rotate_enroll(&self, domain: &str, actor: &str) -> Result<String> {
+        let new = rand_token(24);
+        let ((tok, old), mut ds) = self.with_actor(domain, actor, ROLE_ADMIN, |d, _| {
+            let old = std::mem::replace(&mut d.enroll_secret, new);
+            Ok((enroll_token(d), old))
+        })?;
+        if let Err(e) = self.save(&ds) {
+            if let Some(d) = ds.get_mut(domain) {
+                d.enroll_secret = old;
+            }
+            return Err(e);
+        }
+        Ok(tok)
+    }
+
+    /// 解析 Agent 提交的令牌，命中则返回所属域。
+    pub fn domain_for_enroll_token(&self, tok: &str) -> Option<String> {
+        let rest = tok.strip_prefix(ENROLL_PREFIX)?;
+        let (id, secret) = rest.split_once('.')?;
+        if secret.is_empty() {
+            return None;
+        }
+        let ds = self.domains.lock().unwrap();
+        let d = ds.get(id)?;
+        ct_eq(secret.as_bytes(), d.enroll_secret.as_bytes()).then(|| id.to_string())
+    }
+
+    fn view_of(&self, d: &Domain, members: bool, invites: bool) -> DomainView {
+        let mut v = DomainView {
+            id: d.id.clone(),
+            name: d.name.clone(),
+            created: d.created,
+            members: vec![],
+            invites: vec![],
+            count: d.users.len(),
+        };
+        if members {
+            v.members = d
+                .users
+                .values()
+                .map(|u| MemberView {
+                    username: u.username.clone(),
+                    role: u.role.clone(),
+                    created: u.created,
+                })
+                .collect();
+            v.members.sort_by(|a, b| {
+                role_rank(&b.role)
+                    .cmp(&role_rank(&a.role))
+                    .then_with(|| a.username.cmp(&b.username))
+            });
+        }
+        if invites {
+            let now = self.now();
+            v.invites = d
+                .invites
+                .iter()
+                .filter(|i| i.remaining > 0 && now < i.expires)
+                .map(|i| InviteView {
+                    id: i.id.clone(),
+                    role: i.role.clone(),
+                    expires: i.expires,
+                    remaining: i.remaining,
+                    created_by: i.created_by.clone(),
+                })
+                .collect();
+        }
+        v
+    }
+
+    pub fn view(&self, domain: &str, with_invites: bool) -> Option<DomainView> {
+        let ds = self.domains.lock().unwrap();
+        ds.get(domain).map(|d| self.view_of(d, true, with_invites))
+    }
+
+    /// 供系统管理员查看所有域（不含成员明细），按 ID 排序。
+    pub fn list(&self) -> Vec<DomainView> {
+        let ds = self.domains.lock().unwrap();
+        ds.values().map(|d| self.view_of(d, false, false)).collect()
+    }
+
+    /// 删除整个域（仅系统管理员）。
+    pub fn delete(&self, domain: &str) -> Result<()> {
+        let mut ds = self.domains.lock().unwrap();
+        let d = ds.remove(domain).ok_or(DomainError::NoDomain)?;
+        if let Err(e) = self.save(&ds) {
+            ds.insert(domain.into(), d);
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! 移植自 Go 版 domain_test.go 的存储层用例。
+    use super::*;
+    use DomainError::*;
+
+    fn mem() -> DomainStore {
+        DomainStore::open(None).unwrap()
+    }
+
+    fn must_register(s: &DomainStore, id: &str, owner: &str) -> Domain {
+        s.register(id, &format!("{id} 公司"), owner, "password1")
+            .unwrap()
+    }
+
+    #[test]
+    fn register_validation() {
+        let s = mem();
+        for (id, user, pass, want) in [
+            ("a", "bob", "password1", BadDomainId),
+            ("-acme", "bob", "password1", BadDomainId),
+            ("acme_co", "bob", "password1", BadDomainId),
+            ("acme", "bo|b", "password1", BadUsername),
+            ("acme", "bob", "short", WeakPassword),
+        ] {
+            assert_eq!(
+                s.register(id, "", user, pass).err(),
+                Some(want),
+                "{id} {user}"
+            );
+        }
+        must_register(&s, "Acme", "bob"); // 大写会被规范化
+        assert_eq!(
+            s.register("acme", "", "eve", "password1").err(),
+            Some(DomainExists)
+        );
+    }
+
+    #[test]
+    fn auth_and_invites() {
+        let s = mem();
+        must_register(&s, "acme", "boss");
+        assert_eq!(
+            s.authenticate("ACME", "boss", "password1"),
+            Ok(ROLE_OWNER.into())
+        );
+        assert_eq!(s.authenticate("acme", "boss", "wrong-pass"), Err(BadLogin));
+        assert_eq!(s.authenticate("acme", "ghost", "password1"), Err(BadLogin));
+
+        let (code, _) = s.create_invite("acme", "boss", ROLE_ADMIN, 1, 1).unwrap();
+        assert_eq!(
+            s.join("acme", "bad-code", "alice", "password1"),
+            Err(BadInvite)
+        );
+        assert_eq!(
+            s.join("acme", &code, "alice", "password1"),
+            Ok(ROLE_ADMIN.into())
+        );
+        assert_eq!(
+            s.join("acme", &code, "carol", "password1"),
+            Err(BadInvite),
+            "一次性邀请码不能重复使用"
+        );
+
+        assert_eq!(
+            s.create_invite("acme", "alice", ROLE_ADMIN, 1, 1).err(),
+            Some(Forbidden)
+        );
+        let (code2, _) = s.create_invite("acme", "alice", ROLE_MEMBER, 1, 5).unwrap();
+        s.join("acme", &code2, "dave", "password1").unwrap();
+        assert_eq!(s.join("acme", &code2, "dave", "password1"), Err(UserExists));
+        assert_eq!(
+            s.create_invite("acme", "dave", ROLE_MEMBER, 1, 1).err(),
+            Some(Forbidden)
+        );
+
+        // 过期
+        let (code3, _) = s.create_invite("acme", "boss", ROLE_MEMBER, 1, 1).unwrap();
+        s.shift_clock(2 * 3600);
+        assert_eq!(s.join("acme", &code3, "erin", "password1"), Err(BadInvite));
+        s.shift_clock(0);
+
+        // 撤销
+        let (code4, inv4) = s.create_invite("acme", "boss", ROLE_MEMBER, 1, 1).unwrap();
+        s.revoke_invite("acme", "boss", &inv4.id).unwrap();
+        assert_eq!(s.join("acme", &code4, "frank", "password1"), Err(BadInvite));
+    }
+
+    #[test]
+    fn roles() {
+        let s = mem();
+        must_register(&s, "acme", "boss");
+        let (c1, _) = s.create_invite("acme", "boss", ROLE_ADMIN, 1, 2).unwrap();
+        s.join("acme", &c1, "admin1", "password1").unwrap();
+        s.join("acme", &c1, "admin2", "password1").unwrap();
+        let (c2, _) = s.create_invite("acme", "boss", ROLE_MEMBER, 1, 2).unwrap();
+        s.join("acme", &c2, "m1", "password1").unwrap();
+        s.join("acme", &c2, "m2", "password1").unwrap();
+
+        assert_eq!(
+            s.remove_member("acme", "admin1", "boss"),
+            Err(OwnerImmortal)
+        );
+        assert_eq!(s.remove_member("acme", "admin1", "admin2"), Err(Forbidden));
+        assert_eq!(s.remove_member("acme", "m1", "m2"), Err(Forbidden));
+        s.remove_member("acme", "admin1", "m1").unwrap();
+        assert_eq!(s.role("acme", "m1"), None);
+        assert_eq!(
+            s.set_role("acme", "admin1", "m2", ROLE_ADMIN),
+            Err(Forbidden)
+        );
+        s.set_role("acme", "boss", "m2", ROLE_ADMIN).unwrap();
+        assert_eq!(s.role("acme", "m2").as_deref(), Some(ROLE_ADMIN));
+        assert_eq!(
+            s.set_role("acme", "boss", "boss", ROLE_MEMBER),
+            Err(OwnerImmortal)
+        );
+        assert_eq!(s.set_role("acme", "boss", "m2", ROLE_OWNER), Err(BadRole));
+    }
+
+    #[test]
+    fn enroll_token_and_persistence() {
+        let dir = std::env::temp_dir().join(format!("rdesk-test-{}", rand_token(6)));
+        let path = dir.join("sub").join("domains.json");
+        let s = DomainStore::open(Some(path.clone())).unwrap();
+        must_register(&s, "acme", "boss");
+        must_register(&s, "beta", "bob");
+        let tok = s.enroll_token("acme", "boss").unwrap();
+        assert!(tok.starts_with("d.acme."));
+        assert_eq!(s.domain_for_enroll_token(&tok).as_deref(), Some("acme"));
+        let forged = format!("d.beta.{}", tok.trim_start_matches("d.acme."));
+        assert_eq!(
+            s.domain_for_enroll_token(&forged),
+            None,
+            "跨域伪造令牌应失败"
+        );
+        for bad in ["", "d.", "d.acme", "d.acme.", "x.acme.abc", "d.nope.abc"] {
+            assert_eq!(s.domain_for_enroll_token(bad), None, "{bad}");
+        }
+
+        let s2 = DomainStore::open(Some(path.clone())).unwrap();
+        s2.authenticate("acme", "boss", "password1").unwrap();
+        assert_eq!(s2.domain_for_enroll_token(&tok).as_deref(), Some("acme"));
+
+        let nt = s2.rotate_enroll("acme", "boss").unwrap();
+        assert_ne!(nt, tok);
+        assert_eq!(s2.domain_for_enroll_token(&tok), None);
+        s2.change_password("acme", "boss", "password1", "newpassword")
+            .unwrap();
+        s2.authenticate("acme", "boss", "newpassword").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Go 版写出的数据文件（含 null 邀请列表、带时区与纳秒的时间）能被读取并登录。
+    #[test]
+    fn reads_go_data_file() {
+        let salt = "c2FsdHNhbHRzYWx0c2FsdA";
+        let hash = hash_password("password1", salt);
+        let json = format!(
+            r#"{{"version":1,"domains":{{"acme":{{"id":"acme","name":"Acme","enroll_secret":"sek","created":"2026-12-02T12:00:00.123456789+08:00",
+            "users":{{"boss":{{"username":"boss","role":"owner","salt":"{salt}","hash":"{hash}","created":"2026-12-02T04:00:00Z"}}}},"invites":null}}}}}}"#
+        );
+        let dir = std::env::temp_dir().join(format!("rdesk-test-{}", rand_token(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("domains.json");
+        std::fs::write(&path, json).unwrap();
+        let s = DomainStore::open(Some(path)).unwrap();
+        assert_eq!(
+            s.authenticate("acme", "boss", "password1"),
+            Ok(ROLE_OWNER.into())
+        );
+        assert_eq!(
+            s.domain_for_enroll_token("d.acme.sek").as_deref(),
+            Some("acme")
+        );
+        assert_eq!(
+            s.view("acme", true).unwrap().created.to_rfc3339(),
+            "2026-12-02T04:00:00.123456789Z"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// PBKDF2 参数与 Go 版一致（已知向量：RFC 7914 §11 的 PBKDF2-HMAC-SHA256，1 次迭代）。
+    #[test]
+    fn pbkdf2_vector() {
+        let mut out = [0u8; 64];
+        pbkdf2::pbkdf2_hmac::<Sha256>(b"passwd", b"salt", 1, &mut out);
+        assert_eq!(&out[..4], &[0x55, 0xac, 0x04, 0x6e]);
+    }
+}

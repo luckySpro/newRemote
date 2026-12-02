@@ -1,0 +1,122 @@
+// 用法：node scripts/e2e/e2e.js http://127.0.0.1:PORT（由 run.sh 调用）
+const { chromium } = require('playwright');
+const base = process.argv[2];
+const results = [];
+// 在 Node 侧轮询（page.waitForFunction 不能等待 async 条件：Promise 本身为真值会立即通过）
+const waitFor = async (fn, ms = 10000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn().catch(() => false)) return true; await new Promise(r => setTimeout(r, 100)); } throw new Error('等待超时'); };
+const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} ${name} ${extra}`); };
+(async () => {
+  const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream'] });
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  // 未登录访问首页应跳转登录页；接口返回 401
+  await page.goto(base + '/');
+  check('未登录跳转登录页', page.url().endsWith('/login.html'));
+  const r401 = await page.request.get(base + '/api/devices');
+  check('未登录接口 401', r401.status() === 401);
+  // 错误密码
+  await page.fill('#u', 'admin'); await page.fill('#p', 'wrong'); await page.click('#b');
+  await page.waitForFunction(() => document.getElementById('err').textContent.length > 0);
+  check('错误密码提示', (await page.textContent('#err')).includes('用户名或密码错误'));
+  await page.fill('#p', 'pw'); await page.click('#b');
+  await page.waitForURL(base + '/');
+  check('登录成功', true);
+  if (process.env.TLS) { // Agent 不信任自签证书，HTTPS 模式只验证网页、登录与 Secure Cookie
+    const ck = (await page.context().cookies()).find(c => c.name === 'rdesk_session');
+    check('HTTPS Cookie 带 Secure', !!ck && ck.secure && ck.httpOnly);
+    check('HTTPS 设备列表接口', (await page.request.get(base + '/api/devices')).status() === 200);
+    await browser.close(); console.log(results.join('\n'));
+    process.exit(results.some(r => r.startsWith('FAIL')) ? 1 : 0);
+  }
+  const devs = await (await page.request.get(base + '/api/devices')).json();
+  check('设备列表', devs.length === 1 && devs[0].online && devs[0].desktop && devs[0].shell, JSON.stringify(devs[0]));
+  // WebRTC 桌面
+  await page.click('button[data-k="desktop"]');
+  try {
+    await page.waitForFunction(() => document.querySelector('video').videoWidth > 0, null, { timeout: 15000 });
+    check('WebRTC 画面', await page.evaluate(() => mode) === 'webrtc', await page.evaluate(() => document.querySelector('video').videoWidth + 'x' + document.querySelector('video').videoHeight));
+  } catch (e) { check('WebRTC 画面', false, 'mode=' + await page.evaluate(() => mode)); }
+  const devs2 = await (await page.request.get(base + '/api/devices')).json();
+  check('查看人数', devs2[0].viewers === 1);
+  // JPEG 兜底：先断开并等服务端处理完（否则旧查看者离开触发的 stop 可能晚于新的 start）
+  await page.click('#close');
+  await waitFor(async () => (await (await page.request.get(base + '/api/devices')).json())[0].viewers === 0);
+  await page.goto(base + '/?jpeg');
+  await page.click('button[data-k="desktop"]');
+  try {
+    await page.waitForFunction(() => frames >= 5, null, { timeout: 15000 });
+    check('JPEG 兜底帧', true, 'frames=' + await page.evaluate(() => frames));
+  } catch (e) { check('JPEG 兜底帧', false, 'frames=' + await page.evaluate(() => frames)); }
+  // TURN 中继（?relay 强制只用 relay 候选）
+  if (process.env.RELAY) {
+    await page.click('#close');
+    await waitFor(async () => (await (await page.request.get(base + '/api/devices')).json())[0].viewers === 0);
+    const ice = await (await page.request.get(base + '/api/ice')).json();
+    check('ICE 含 TURN 凭证', ice.iceServers.length === 2 && !!ice.iceServers[1].credential, JSON.stringify(ice.iceServers[1].urls));
+    await page.goto(base + '/?relay');
+    await page.click('button[data-k="desktop"]');
+    try {
+      await page.waitForFunction(() => document.querySelector('video').videoWidth > 0, null, { timeout: 20000 });
+      const st = await page.evaluate(async () => { for (const r of (await pc.getStats()).values()) if (r.type === 'local-candidate' && r.candidateType === 'relay') return 'relay'; return 'none'; });
+      check('TURN 中继画面', await page.evaluate(() => mode) === 'webrtc' && st === 'relay', 'candidate=' + st);
+    } catch (e) { check('TURN 中继画面', false, 'mode=' + await page.evaluate(() => mode)); }
+  }
+  // 远程终端
+  await page.goto(base + '/');
+  await page.click('button[data-k="shell"]');
+  await page.waitForSelector('.xterm-helper-textarea');
+  await page.waitForTimeout(800);
+  await page.keyboard.type('echo rdesk-$((40+2))\n');
+  try {
+    await page.waitForFunction(() => document.querySelector('.xterm-rows').textContent.includes('rdesk-42'), null, { timeout: 8000 });
+    check('远程终端', true);
+  } catch (e) { check('远程终端', false); }
+  // 域：网页注册新域 → 用设备注册令牌接入 Agent → 域内只见本域设备并可开终端 → 邀请成员加入
+  if (process.env.AGENT_BIN) {
+    const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+    const dp = await ctx.newPage();
+    await dp.goto(base + '/login.html?register');
+    await dp.fill('#d', 'acme'); await dp.fill('#n', 'Acme 公司'); await dp.fill('#u', 'boss'); await dp.fill('#p', 'password1');
+    await dp.click('#b');
+    await dp.waitForURL(base + '/');
+    check('网页注册域', true);
+    const info = await (await dp.request.get(base + '/api/domain')).json();
+    check('设备注册令牌', /^d\.acme\./.test(info.enroll_token || ''));
+    const { spawn } = require('child_process');
+    const agent = spawn(process.env.AGENT_BIN, ['run', '--server', base.replace(/^http/, 'ws'), '--token', info.enroll_token, '--id', 'pc-acme', '--name', '域设备'],
+      { env: { ...process.env, RDESK_TEST_PATTERN: '1' }, stdio: ['ignore', require('fs').openSync('/tmp/e2e-domain-agent.log', 'w'), 'inherit'] });
+    try {
+      await waitFor(async () => { const d = await (await dp.request.get(base + '/api/devices')).json(); return d.length === 1 && d[0].online; });
+      const devs = await (await dp.request.get(base + '/api/devices')).json();
+      check('域内只见本域设备', devs.length === 1 && devs[0].id === 'pc-acme' && devs[0].domain === 'acme', JSON.stringify(devs));
+      const all = await (await page.request.get(base + '/api/devices')).json();
+      check('系统管理员看到全部设备', all.length === 2, all.map(d => d.domain + '/' + d.id).join(','));
+      await dp.reload();
+      await dp.click('button[data-k="shell"]');
+      await dp.waitForSelector('.xterm-helper-textarea');
+      await dp.waitForTimeout(800);
+      await dp.keyboard.type('echo dom-$((40+2))\n');
+      await dp.waitForFunction(() => document.querySelector('.xterm-rows').textContent.includes('dom-42'), null, { timeout: 8000 });
+      check('域设备远程终端', true);
+      const inv = await (await dp.request.post(base + '/api/domain/invites', { data: { role: 'member', hours: 24, uses: 1 } })).json();
+      const ctx2 = await browser.newContext({ ignoreHTTPSErrors: true });
+      const mp = await ctx2.newPage();
+      await mp.goto(base + `/login.html?join&domain=acme&invite=${encodeURIComponent(inv.code)}`);
+      await mp.fill('#u', 'alice'); await mp.fill('#p', 'password1');
+      await mp.click('#b');
+      await mp.waitForURL(base + '/');
+      const me = await (await mp.request.get(base + '/api/me')).json();
+      check('邀请链接加入域', me.domain === 'acme' && me.role === 'member', JSON.stringify(me));
+      await ctx2.close();
+    } catch (e) { check('域流程', false, String(e).split('\n')[0]); }
+    agent.kill();
+    await ctx.close();
+  }
+  // 登出
+  await page.goto(base + '/');
+  await page.click('#logout');
+  await page.waitForURL(/login\.html/);
+  check('登出', (await page.request.get(base + '/api/devices')).status() === 401);
+  await browser.close();
+  console.log(results.join('\n'));
+  process.exit(results.some(r => r.startsWith('FAIL')) ? 1 : 0);
+})().catch(e => { console.log(results.join('\n')); console.error(e); process.exit(1); });

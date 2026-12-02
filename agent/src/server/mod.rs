@@ -1,0 +1,454 @@
+//! 内置服务端：`rdesk-agent server ...`
+//! 设备中心（Agent 注册与在线表）、管理后台（内嵌网页）、信令转发、STUN/TURN、登录。
+//! 命令行参数、环境变量、HTTP/WS 路径与消息协议与原 Go 版 rdesk-server 保持一致。
+
+mod auth;
+mod domain;
+mod domain_api;
+#[cfg(test)]
+mod http_tests;
+mod hub;
+mod tls;
+mod ts;
+mod turn;
+mod util;
+mod web;
+
+use axum::{
+    extract::{Query, State, WebSocketUpgrade},
+    http::{header, HeaderMap, StatusCode},
+    middleware,
+    response::{IntoResponse, Response},
+    routing::{any, get, post},
+    Extension, Json, Router,
+};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub struct Config {
+    pub addr: String,
+    pub agent_token: String,
+    pub admin_user: String,
+    pub admin_pass: String,
+    pub no_auth: bool,
+    pub turn_port: u16,
+    pub public_ip: String,
+    pub relay_ports: String,
+    pub public_host: String,
+    pub tls_cert: String,
+    pub tls_key: String,
+    pub data: String,
+    pub allow_register: bool,
+}
+
+fn env(k: &str, def: &str) -> String {
+    std::env::var(k)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| def.to_string())
+}
+
+const USAGE: &str = "用法：rdesk-agent server [参数]
+  -addr :8080            HTTP 监听地址（RDESK_ADDR）
+  -agent-token 令牌      全局 Agent 注册令牌（RDESK_AGENT_TOKEN，可空：只接受域设备注册令牌 d.<域>.<密钥>）
+  -admin-user admin      后台用户名（RDESK_ADMIN_USER）
+  -admin-pass 密码       后台密码（RDESK_ADMIN_PASS，必填，除非 -no-auth）
+  -no-auth               关闭后台登录（仅限测试！RDESK_NO_AUTH=1）
+  -turn-port 3478        内置 STUN/TURN 的 UDP 端口，0 表示关闭（RDESK_TURN_PORT）
+  -public-ip IP          TURN 中继对外公网 IP（云主机 NAT 后面时必填，RDESK_PUBLIC_IP）
+  -relay-ports 49160-49200  TURN 中继 UDP 端口范围（RDESK_RELAY_PORTS）
+  -public-host 主机名    浏览器访问 TURN 用的主机名，默认取请求的 Host（RDESK_PUBLIC_HOST）
+  -tls-cert / -tls-key   TLS 证书与私钥（可选，RDESK_TLS_CERT / RDESK_TLS_KEY）
+  -data rdesk-data/domains.json  域与成员数据文件（RDESK_DATA）
+  -allow-register        允许任何人自助注册域，默认开启；-allow-register=false 关闭（RDESK_ALLOW_REGISTER=0）";
+
+/// 解析参数：兼容 Go flag 风格（-name value、-name=value、--name value，布尔量可单独出现）。
+pub fn parse_args(raw: &[String]) -> Result<Config, String> {
+    let mut c = Config {
+        addr: env("RDESK_ADDR", ":8080"),
+        agent_token: env("RDESK_AGENT_TOKEN", ""),
+        admin_user: env("RDESK_ADMIN_USER", "admin"),
+        admin_pass: env("RDESK_ADMIN_PASS", ""),
+        no_auth: std::env::var("RDESK_NO_AUTH").as_deref() == Ok("1"),
+        turn_port: env("RDESK_TURN_PORT", "3478").parse().unwrap_or(3478),
+        public_ip: env("RDESK_PUBLIC_IP", ""),
+        relay_ports: env("RDESK_RELAY_PORTS", "49160-49200"),
+        public_host: env("RDESK_PUBLIC_HOST", ""),
+        tls_cert: env("RDESK_TLS_CERT", ""),
+        tls_key: env("RDESK_TLS_KEY", ""),
+        data: env("RDESK_DATA", "rdesk-data/domains.json"),
+        allow_register: env("RDESK_ALLOW_REGISTER", "1") != "0",
+    };
+    let mut it = raw.iter();
+    while let Some(a) = it.next() {
+        let name = a.trim_start_matches('-');
+        if name.len() == a.len() {
+            return Err(format!("无法识别的参数 {a}"));
+        }
+        let (name, inline) = match name.split_once('=') {
+            Some((n, v)) => (n, Some(v.to_string())),
+            None => (name, None),
+        };
+        if name == "h" || name == "help" {
+            return Err(String::new());
+        }
+        // 布尔参数：与 Go flag 一致，只能用 -x 或 -x=false 形式
+        let as_bool = |v: Option<String>| v.map(|v| v != "false" && v != "0").unwrap_or(true);
+        if name == "no-auth" {
+            c.no_auth = as_bool(inline);
+            continue;
+        }
+        if name == "allow-register" {
+            c.allow_register = as_bool(inline);
+            continue;
+        }
+        let v = match inline {
+            Some(v) => v,
+            None => it
+                .next()
+                .cloned()
+                .ok_or_else(|| format!("参数 -{name} 缺少取值"))?,
+        };
+        match name {
+            "addr" => c.addr = v,
+            "agent-token" => c.agent_token = v,
+            "admin-user" => c.admin_user = v,
+            "admin-pass" => c.admin_pass = v,
+            "turn-port" => {
+                c.turn_port = v.parse().map_err(|_| format!("无效的 -turn-port：{v}"))?
+            }
+            "public-ip" => c.public_ip = v,
+            "relay-ports" => c.relay_ports = v,
+            "public-host" => c.public_host = v,
+            "tls-cert" => c.tls_cert = v,
+            "tls-key" => c.tls_key = v,
+            "data" => c.data = v,
+            _ => return Err(format!("未知参数 -{name}")),
+        }
+    }
+    if c.admin_pass.is_empty() && !c.no_auth {
+        return Err("必须设置 -admin-pass（或环境变量 RDESK_ADMIN_PASS）".into());
+    }
+    Ok(c)
+}
+
+/// Go 的 ":8080" 写法表示监听所有地址。
+fn listen_addr(addr: &str) -> String {
+    if addr.starts_with(':') {
+        format!("0.0.0.0{addr}")
+    } else {
+        addr.to_string()
+    }
+}
+
+pub struct App {
+    pub cfg: Config,
+    pub auth: auth::Auth,
+    pub hub: hub::Hub,
+    pub turn: Option<Arc<turn::TurnServer>>,
+}
+
+type Shared = State<Arc<App>>;
+
+pub fn router(app: Arc<App>) -> Router {
+    // 需要登录的部分：网页、设备列表、ICE、登出、查看端 WebSocket
+    let admin = Router::new()
+        .route("/api/devices", get(api_devices))
+        .route("/api/ice", get(api_ice))
+        .route("/api/logout", any(auth::handle_logout))
+        .route("/ws/view", get(ws_view))
+        .merge(domain_api::admin_routes())
+        .fallback(web::serve)
+        .layer(middleware::from_fn_with_state(app.clone(), auth::require));
+
+    Router::new()
+        .route("/ws/agent", get(ws_agent))
+        .route(
+            "/api/login",
+            post(auth::handle_login).fallback(method_not_allowed),
+        )
+        .route("/login.html", get(web::serve))
+        .merge(domain_api::public_routes())
+        .merge(admin)
+        .with_state(app)
+}
+
+pub async fn run(raw: &[String]) -> i32 {
+    let cfg = match parse_args(raw) {
+        Ok(c) => c,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("{e}");
+            }
+            eprintln!("{USAGE}");
+            return 2;
+        }
+    };
+    let tls = if cfg.tls_cert.is_empty() {
+        None
+    } else {
+        match tls::load_acceptor(&cfg.tls_cert, &cfg.tls_key) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        }
+    };
+    if cfg.agent_token.is_empty() {
+        println!("未设置 -agent-token：仅接受域设备注册令牌（d.<域>.<密钥>）");
+    }
+    let store = match domain::DomainStore::open(Some(cfg.data.clone().into())) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            eprintln!("读取域数据 {} 失败：{e}", cfg.data);
+            return 1;
+        }
+    };
+    println!("域数据：{}（自助注册：{}）", cfg.data, cfg.allow_register);
+    let mut secret = [0u8; 32];
+    getrandom::getrandom(&mut secret).expect("系统随机数不可用");
+
+    let mut turn = None;
+    if cfg.turn_port > 0 {
+        let ip = if cfg.public_ip.is_empty() {
+            None
+        } else {
+            match cfg.public_ip.parse() {
+                Ok(ip) => Some(ip),
+                Err(_) => {
+                    eprintln!("无效的 -public-ip：{}", cfg.public_ip);
+                    return 2;
+                }
+            }
+        };
+        // 与 Go 版一致：不含 "-" 表示中继使用随机端口
+        let ports = if cfg.relay_ports.contains('-') {
+            match turn::parse_port_range(&cfg.relay_ports) {
+                Some(r) => r,
+                None => {
+                    eprintln!("无效的 -relay-ports：{}", cfg.relay_ports);
+                    return 2;
+                }
+            }
+        } else {
+            (0, 0)
+        };
+        match turn::TurnServer::start(cfg.turn_port, ip, secret.to_vec(), ports).await {
+            Ok(t) => {
+                println!(
+                    "STUN/TURN 监听 udp :{}，中继地址 {}，中继端口 {}",
+                    cfg.turn_port, t.public_ip, cfg.relay_ports
+                );
+                turn = Some(t);
+            }
+            Err(e) => {
+                eprintln!("启动 TURN 失败：{e}");
+                return 1;
+            }
+        }
+    }
+
+    if cfg.no_auth {
+        eprintln!(
+            "⚠️  已关闭后台登录（-no-auth）：同一网络内任何人都能查看和控制设备，仅限测试使用"
+        );
+    }
+    let addr = listen_addr(&cfg.addr);
+    let app = Arc::new(App {
+        auth: auth::Auth::new(
+            &cfg.admin_user,
+            &cfg.admin_pass,
+            secret.to_vec(),
+            cfg.no_auth,
+            tls.is_some(),
+            store,
+            cfg.allow_register,
+        ),
+        hub: hub::Hub::new(cfg.turn_port),
+        turn,
+        cfg,
+    });
+    let listener = match tokio::net::TcpListener::bind(&addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("监听 {addr} 失败：{e}");
+            return 1;
+        }
+    };
+    println!(
+        "rdesk-server listening on {addr}{}",
+        if tls.is_some() { "（HTTPS）" } else { "" }
+    );
+    let r = router(app);
+    let res = match tls {
+        Some(acc) => match tls::TlsListener::new(listener, acc) {
+            Ok(l) => axum::serve(l, r.into_make_service_with_connect_info::<tls::Peer>()).await,
+            Err(e) => Err(e),
+        },
+        None => {
+            axum::serve(
+                listener,
+                r.into_make_service_with_connect_info::<tls::Peer>(),
+            )
+            .await
+        }
+    };
+    if let Err(e) = res {
+        eprintln!("服务退出：{e}");
+        return 1;
+    }
+    0
+}
+
+/// 取浏览器访问用的主机名：去掉端口，保留 IPv6 方括号外的地址。
+fn host_only(host: &str) -> &str {
+    if let Some(rest) = host.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(rest);
+    }
+    match host.rsplit_once(':') {
+        Some((h, p)) if !h.contains(':') && p.chars().all(|c| c.is_ascii_digit()) => h,
+        _ => host,
+    }
+}
+
+async fn method_not_allowed() -> Response {
+    (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response()
+}
+
+async fn api_devices(
+    State(app): Shared,
+    Extension(who): Extension<auth::Identity>,
+) -> impl IntoResponse {
+    Json(app.hub.list(&who))
+}
+
+/// 浏览器的 ICE 服务器配置：每次签发 1 小时有效的临时 TURN 凭证。
+async fn api_ice(State(app): Shared, headers: HeaderMap) -> impl IntoResponse {
+    let mut servers = vec![];
+    if let Some(t) = &app.turn {
+        let host = if app.cfg.public_host.is_empty() {
+            let h = headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            host_only(h).to_string()
+        } else {
+            app.cfg.public_host.clone()
+        };
+        let hp = if host.contains(':') {
+            format!("[{host}]:{}", app.cfg.turn_port)
+        } else {
+            format!("{host}:{}", app.cfg.turn_port)
+        };
+        let (user, pass) = t.credentials("viewer", std::time::Duration::from_secs(3600));
+        servers.push(serde_json::json!({"urls": [format!("stun:{hp}")]}));
+        servers.push(serde_json::json!({"urls": [format!("turn:{hp}?transport=udp")], "username": user, "credential": pass}));
+    }
+    Json(serde_json::json!({ "iceServers": servers }))
+}
+
+/// Agent 令牌：全局令牌 → 不属于任何域；域设备注册令牌 → 归入该域。
+fn agent_domain(app: &App, tok: &str) -> Option<String> {
+    let global = &app.cfg.agent_token;
+    if !global.is_empty() && util::ct_eq(tok.as_bytes(), global.as_bytes()) {
+        return Some(String::new());
+    }
+    app.auth.domains.domain_for_enroll_token(tok)
+}
+
+// WebSocketUpgrade 用 Result 接收：先做鉴权（与 Go 版顺序一致：未授权 401，再检查升级头）
+type Upgrade = Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>;
+
+async fn ws_agent(
+    State(app): Shared,
+    Query(q): Query<HashMap<String, String>>,
+    ws: Upgrade,
+) -> Response {
+    let token = q.get("token").map(String::as_str).unwrap_or("");
+    let Some(domain) = agent_domain(&app, token) else {
+        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+    };
+    let Some(info) = hub::AgentInfo::from_query(&q) else {
+        return (StatusCode::BAD_REQUEST, "id required").into_response();
+    };
+    match ws {
+        Ok(ws) => {
+            ws.on_upgrade(move |sock| async move { app.hub.handle_agent(sock, domain, info).await })
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn ws_view(
+    State(app): Shared,
+    Extension(who): Extension<auth::Identity>,
+    Query(q): Query<HashMap<String, String>>,
+    ws: Upgrade,
+) -> Response {
+    let id = q.get("id").cloned().unwrap_or_default();
+    let mut domain = q.get("domain").cloned().unwrap_or_default();
+    if !who.is_system() {
+        domain = who.domain.clone(); // 域成员只能连本域设备，忽略客户端传入的 domain
+    }
+    if !who.can_see(&domain) {
+        return (StatusCode::FORBIDDEN, "forbidden").into_response();
+    }
+    match ws {
+        Ok(ws) => {
+            ws.on_upgrade(move |sock| async move { app.hub.handle_viewer(sock, domain, id).await })
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn parse_go_style_flags() {
+        let c = parse_args(&s(&[
+            "-agent-token",
+            "t",
+            "--admin-pass=p",
+            "-addr",
+            ":9000",
+            "-turn-port=0",
+        ]))
+        .unwrap();
+        assert_eq!(
+            (
+                c.agent_token.as_str(),
+                c.admin_pass.as_str(),
+                c.addr.as_str(),
+                c.turn_port
+            ),
+            ("t", "p", ":9000", 0)
+        );
+        assert!(!c.no_auth);
+        let c = parse_args(&s(&["-agent-token", "t", "-no-auth"])).unwrap();
+        assert!(c.no_auth);
+        assert!(
+            parse_args(&s(&["-agent-token", "t"])).is_err(),
+            "缺少后台密码应报错"
+        );
+        assert!(parse_args(&s(&[
+            "-agent-token",
+            "t",
+            "-admin-pass",
+            "p",
+            "-bogus",
+            "1"
+        ]))
+        .is_err());
+        assert_eq!(listen_addr(":8080"), "0.0.0.0:8080");
+        assert_eq!(host_only("example.com:8080"), "example.com");
+        assert_eq!(host_only("[::1]:8080"), "::1");
+        assert_eq!(host_only("10.0.0.1"), "10.0.0.1");
+    }
+}

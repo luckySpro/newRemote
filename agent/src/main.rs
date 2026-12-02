@@ -8,6 +8,8 @@
 
 mod capture;
 mod input;
+#[cfg(feature = "server")]
+mod server;
 mod service;
 mod shell;
 mod webrtc;
@@ -253,6 +255,7 @@ fn usage() -> ! {
          rdesk-agent install --server ... --token ... [--name 名称]   安装为开机自启服务\n  \
          rdesk-agent uninstall                                     卸载服务\n  \
          rdesk-agent console [--server ...]                        打开管理控制台\n  \
+         rdesk-agent server -agent-token 令牌 -admin-pass 密码 ...  运行服务端（-h 查看参数）\n  \
          rdesk-agent version"
     );
     std::process::exit(2);
@@ -265,6 +268,18 @@ async fn main() {
         Some(c) if !c.starts_with("--") => (c.to_string(), all[1..].to_vec()),
         _ => ("run".to_string(), all.clone()),
     };
+    // 内置服务端：rdesk-agent server ...，或把二进制命名为 rdesk-server 直接运行（兼容原 Go 版参数）
+    #[cfg(feature = "server")]
+    {
+        let exe = std::env::args().next().unwrap_or_default();
+        let stem = std::path::Path::new(&exe).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        if stem == "rdesk-server" {
+            std::process::exit(server::run(&all).await);
+        }
+        if cmd == "server" {
+            std::process::exit(server::run(&rest).await);
+        }
+    }
     let mut cfg = parse_args(&rest);
 
     match cmd.as_str() {
