@@ -44,7 +44,9 @@ agent/             Rust：一体化二进制 rdesk-agent（feature agent = 被�
   src/bin/rdesk-desktop.rs  Windows 无控制台窗口启动器（安装包快捷方式与开机启动项指向它）
   src/service.rs   开机自启：Linux systemd（root=系统服务/普通用户=用户服务）、macOS LaunchAgent、Windows 登录计划任务
 .github/workflows/build.yml   CI：Rust 瘦服务端 rdesk-server-* 与一体化客户端 rdesk-agent-* 各 5 平台，旧 Go 服务端 rdesk-server-go-*；v* 标签发 Release
-packaging/        桌面安装包：linux/build.sh（.deb/.AppImage）、macos/build-dmg.sh（.app/.dmg，ad-hoc 签名）、windows/rdesk.nsi（NSIS，CI 在 Linux 上生成）、icons/
+app/              桌面 App（Tauri 2，独立 Cargo 项目，主程序 rdesk）：主窗口 = 本机页面，“远程管理”窗口 = 服务器管理后台，托盘；
+                  rdesk-agent 作为 sidecar（binaries/rdesk-agent-<target>，CI 复制）。打包：cd app && npx @tauri-apps/cli@2.13.0 build --bundles deb|dmg|nsis
+packaging/icons/  图标源文件（app/src-tauri/icons 由 tauri icon 生成）
 scripts/e2e/       Playwright 端到端对照测试：run.sh rust|go（RELAY=1 中继、TLS=1 HTTPS、SERVER_BIN 指定瘦服务端）
 docs/rust-server/  服务端 Rust 化的计划、决策、进度
 *.command          macOS 双击脚本：run（本地全套）、run-cloud（本机 Agent 连云端）、build、deploy（SSH 部署）

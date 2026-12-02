@@ -162,11 +162,12 @@ pub async fn already_running(port: u16) -> bool {
     )
 }
 
-/// 把自己放到后台运行（desktop --background --open），前台进程随后退出
-pub fn spawn_background(extra: &[String]) -> Result<()> {
+/// 把自己放到后台运行（desktop --background [--open]），前台进程随后退出
+pub fn spawn_background(extra: &[String], open: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
     let mut cmd = Command::new(exe);
-    cmd.args(["desktop", "--background", "--open"])
+    cmd.args(["desktop", "--background"])
+        .args(open.then_some("--open"))
         .args(extra)
         .stdin(Stdio::null());
     #[cfg(unix)]
@@ -202,12 +203,21 @@ pub fn spawn_background(extra: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// 开机自启所用的启动程序：AppImage 用 AppImage 文件本身，Windows 优先用无控制台窗口的 rdesk-desktop.exe
+/// 开机自启所用的启动程序：
+/// - 作为桌面 App 的随包程序时（同目录有 App 主程序 rdesk），启动 App 本身（--hidden：只在托盘运行），AppImage 用 AppImage 文件；
+/// - 单文件运行时启动自己（desktop --background），Windows 优先用无控制台窗口的 rdesk-desktop.exe。
 fn launcher() -> Result<(PathBuf, Vec<&'static str>)> {
+    let exe = std::env::current_exe()?;
+    let app = exe.with_file_name(if cfg!(windows) { "rdesk.exe" } else { "rdesk" });
+    if app.is_file() && app != exe {
+        if let Some(p) = std::env::var_os("APPIMAGE").filter(|p| !p.is_empty()) {
+            return Ok((PathBuf::from(p), vec!["--hidden"]));
+        }
+        return Ok((app, vec!["--hidden"]));
+    }
     if let Some(p) = std::env::var_os("APPIMAGE").filter(|p| !p.is_empty()) {
         return Ok((PathBuf::from(p), vec!["desktop", "--background"]));
     }
-    let exe = std::env::current_exe()?;
     #[cfg(windows)]
     {
         let l = exe.with_file_name("rdesk-desktop.exe");

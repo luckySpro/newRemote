@@ -15,26 +15,29 @@
 
 网络：P2P 直连优先 → 内置 TURN 中继兜底；已验证 5G ↔ 美国服务器中继。
 
-## 桌面版安装包
+## 桌面 App
 
-普通电脑直接下载 [Release](../../releases) 里的桌面安装包，装好后从开始菜单 / 启动台 / 应用菜单打开 **rdesk**：
+普通电脑直接下载 [Release](../../releases) 里的桌面安装包，装好后打开 **rdesk** App：
 
 | 系统 | 文件 | 安装方式 |
 |---|---|---|
-| Windows 10/11 x64 | `rdesk-desktop-windows-x64-setup.exe` | 双击安装（按当前用户安装，不需要管理员权限），开始菜单与桌面有 rdesk 图标 |
-| macOS Apple 芯片 / Intel | `rdesk-desktop-macos-arm64.dmg` / `rdesk-desktop-macos-x64.dmg` | 打开后把 rdesk 拖到“应用程序”。暂未做 Apple 公证：首次打开若被拦截，到「系统设置 → 隐私与安全性」点“仍要打开” |
-| Linux x64 / arm64 | `rdesk-desktop-linux-amd64.deb` / `-arm64.deb` | `sudo apt install ./rdesk-desktop-linux-amd64.deb`，应用菜单里出现 rdesk |
+| Windows 10/11 x64 | `rdesk-desktop-windows-x64-setup.exe` | 双击安装（按当前用户安装，不需要管理员权限） |
+| macOS Apple 芯片 / Intel | `rdesk-desktop-macos-arm64.dmg` / `rdesk-desktop-macos-x64.dmg` | 拖到“应用程序”。暂未做 Apple 公证：首次打开若被拦截，到「系统设置 → 隐私与安全性」点“仍要打开”；远程控制本机需允许“屏幕录制”和“辅助功能” |
+| Linux x64 / arm64 | `rdesk-desktop-linux-amd64.deb` / `-arm64.deb` | `sudo apt install ./rdesk-desktop-linux-amd64.deb` |
 | Linux（免安装） | `rdesk-desktop-linux-x86_64.AppImage` / `-aarch64.AppImage` | `chmod +x` 后双击运行 |
 
-打开 rdesk 后程序在后台运行，并在浏览器里打开本机界面（`http://127.0.0.1:47800/`）：首次填写**服务器地址**和**设备注册令牌**即连上服务器、显示本机 9 位设备 ID；
-之后可以改设置、打开管理控制台（远程其它设备）、开关开机自启、退出 rdesk。再次点 rdesk 图标就是再次打开这个界面。
-单文件的 `rdesk-agent` 不带参数双击运行也是同样的桌面模式（等同 `rdesk-agent desktop`）。
+App 有自己的窗口和托盘 / 菜单栏图标，同时承担两种角色：
 
-| 首次打开 | 已连接 |
-|---|---|
-| ![首次打开](docs/screenshots/desktop-first-run.png) | ![已连接](docs/screenshots/desktop-connected.png) |
+- **本机**（主窗口）：填写服务器地址和设备注册令牌后，本机即可被远程；显示 9 位设备 ID、谁在控制、断开所有控制、被控策略、开机自启。
+- **远程管理**（“远程管理其它设备”按钮或托盘菜单）：在 App 窗口里登录服务器管理后台，查看全部终端，直接远程桌面、远程终端、传文件。
 
-打包脚本在 `packaging/`（`linux/build.sh`、`macos/build-dmg.sh`、`windows/rdesk.nsi`），CI 在每次构建时生成全部桌面安装包。
+关闭窗口后 rdesk 仍在后台运行（本机仍可被远程），从托盘 / 菜单栏图标再次打开；托盘菜单“退出 rdesk”才完全退出。
+App 用 Tauri（系统 WebView）实现，源码在 `app/`；后台服务就是随包安装的 `rdesk-agent`。
+Linux 上 App 依赖系统 WebKitGTK（.deb 会自动安装依赖）；无图形界面的服务器仍用单文件 `rdesk-agent`。
+
+| 本机（主窗口） | 远程管理窗口 | 首次设置 |
+|---|---|---|
+| ![本机](docs/screenshots/app-local.png) | ![远程管理](docs/screenshots/app-console.png) | ![首次设置](docs/screenshots/desktop-first-run.png) |
 
 ## 快速开始（命令行 / 服务器）
 

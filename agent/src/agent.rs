@@ -23,6 +23,7 @@ struct Config {
     background: bool,
     /// 桌面模式：本机页面启动后用浏览器打开
     open: bool,
+    no_open: bool,
     desktop: bool,
     status_port: u16,
     os_version: String,
@@ -51,6 +52,7 @@ fn parse_args(raw: &[String]) -> Config {
         bitrate_kbps: 2500,
         background: false,
         open: false,
+        no_open: false,
         desktop: false,
         status_port: status::DEFAULT_PORT,
         os_version: String::new(),
@@ -63,6 +65,11 @@ fn parse_args(raw: &[String]) -> Config {
         }
         if a == "--open" {
             c.open = true;
+            continue;
+        }
+        // 桌面 App 启动后台服务时用：不打开浏览器（界面在 App 窗口里）
+        if a == "--no-open" {
+            c.no_open = true;
             continue;
         }
         let v = args.next().unwrap_or_default();
@@ -646,7 +653,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
         "desktop" => {
             // 已在运行：再次点图标 = 打开界面
             if desktop::already_running(cfg.status_port).await {
-                if !cfg.background {
+                if !cfg.background && !cfg.no_open {
                     desktop::open_url(&format!("http://127.0.0.1:{}/", cfg.status_port));
                 }
                 return;
@@ -657,7 +664,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
                 } else {
                     vec![]
                 };
-                match desktop::spawn_background(&extra) {
+                match desktop::spawn_background(&extra, !cfg.no_open) {
                     Ok(()) => {
                         println!("rdesk 已在后台运行，界面：http://127.0.0.1:{}/（日志：{}）", cfg.status_port, service::log_file().display());
                         return;
@@ -665,7 +672,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
                     // 放不到后台就留在前台运行
                     Err(e) => {
                         eprintln!("{e:#}，改为前台运行");
-                        cfg.open = true;
+                        cfg.open = !cfg.no_open;
                     }
                 }
             }
