@@ -3,7 +3,7 @@
 
 use crate::stats::{self, Local, StreamStats};
 use crate::notify::{self, Access};
-use crate::{capture, clipboard, input, service, shell, status, webrtc};
+use crate::{capture, clipboard, files, input, service, shell, status, webrtc};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -288,6 +288,7 @@ async fn session(
     let mut streams: Vec<Stream> = Vec::new();
     let mut stun: Option<std::net::SocketAddr> = None;
     let mut shells = shell::Shells::default();
+    let mut files = files::Files::default();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
     *clip.out.lock().unwrap() = Some(out_tx.clone());
     let mut ping = tokio::time::interval(Duration::from_secs(20));
@@ -353,6 +354,7 @@ async fn session(
                         println!("停止推送画面");
                         stop_streams(&mut streams);
                         shells.close_all();
+                        files.close_all();
                         let _ = input_tx.send(input::InputEvent::ReleaseAll); // 最后一个控制端离开，松开所有按键
                         // 下一次连接重新按策略确认；进行中的确认结果作废
                         approved = cfg.access == Access::Auto;
@@ -398,6 +400,8 @@ async fn session(
                         }
                     }
                     Some(t) if t.starts_with("shell_") => { shells.handle(&v, &out_tx); }
+                    // 文件浏览与传输（有无桌面都可用）
+                    Some(t) if t.starts_with("file_") || t == "fs_list" => { files.handle(&v, &out_tx); }
                     // 控制端剪贴板 → 本机剪贴板（paste=true 时随后按一次粘贴键）
                     Some("clipboard_set") if cfg.desktop => {
                         if let Some(text) = v["text"].as_str() {
@@ -472,6 +476,7 @@ async fn session(
                         println!("本机断开了所有远程控制");
                         stop_streams(&mut streams);
                         shells.close_all();
+                        files.close_all();
                         let _ = input_tx.send(input::InputEvent::ReleaseAll);
                         approved = cfg.access == Access::Auto;
                         pending = false;

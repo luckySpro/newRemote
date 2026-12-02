@@ -129,6 +129,27 @@ const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} 
     await page.waitForFunction(() => document.querySelector('.xterm-rows').textContent.includes('rdesk-42'), null, { timeout: 8000 });
     check('远程终端', true);
   } catch (e) { check('远程终端', false); }
+  // 文件传输（终端会话里也可用）：浏览远端目录 → 上传 600KB 文件（多块 + 流控）→ 下载回来比对
+  if (rust && process.env.E2E_TMP) {
+    const fs = require('fs'), dir = process.env.E2E_TMP + '/files';
+    fs.mkdirSync(dir, { recursive: true });
+    const data = Buffer.alloc(600 * 1024 + 7); for (let i = 0; i < data.length; i++) data[i] = (i * 31 + 7) & 255;
+    try {
+      await page.click('#fileBtn');
+      await page.waitForFunction(() => document.getElementById('fsPath').value.length > 0, null, { timeout: 8000 });
+      await page.fill('#fsPath', dir); await page.press('#fsPath', 'Enter');
+      await page.waitForFunction(d => document.getElementById('fsPath').value === d && document.getElementById('fsList').textContent.includes('空文件夹'), dir, { timeout: 8000 });
+      await page.setInputFiles('#fsFile', { name: '上传 测试.bin', mimeType: 'application/octet-stream', buffer: data });
+      await page.waitForFunction(() => document.getElementById('xfers').textContent.includes('完成'), null, { timeout: 20000 });
+      const up = fs.readFileSync(dir + '/上传 测试.bin');
+      check('文件上传', up.equals(data), `${up.length} 字节`);
+      await page.waitForSelector('#fsList .it[data-file="上传 测试.bin"] button', { timeout: 8000 });
+      const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }), page.click('#fsList .it[data-file="上传 测试.bin"] button')]);
+      const got = fs.readFileSync(await dl.path());
+      // 无头 Chromium 对非 ASCII 的 a.download 文件名会改成 download，这里只比对内容
+      check('文件下载', got.equals(data), `${got.length} 字节 ${dl.suggestedFilename()}`);
+    } catch (e) { check('文件传输', false, String(e).split('\n')[0]); }
+  }
   // 域：网页注册新域 → 用设备注册令牌接入 Agent → 域内只见本域设备并可开终端 → 邀请成员加入
   if (process.env.AGENT_BIN) {
     const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
