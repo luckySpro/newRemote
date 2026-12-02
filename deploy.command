@@ -33,8 +33,11 @@ if [ -f "$CRED" ]; then source "$CRED"; fi
 ADMIN_PASS="${ADMIN_PASS:-$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-16)}"
 AGENT_TOKEN="${AGENT_TOKEN:-$(openssl rand -hex 16)}"
 
+# 服务端程序：GitHub Actions / Release 中的 Rust 瘦服务端 rdesk-server-linux-<arch>，放到 deploy/ 目录
+BIN="deploy/rdesk-server-linux-$GOARCH"
+[ -f "$BIN" ] || { echo "找不到 $BIN：请从 GitHub Actions 构建产物或 Release 下载 rdesk-server-linux-$GOARCH 放到 deploy/"; read; exit 1; }
 echo "== 上传程序 =="
-scp "${SSH_OPTS[@]}" "deploy/rdesk-server-linux-$GOARCH" "$SSH_USER@$HOST:/tmp/rdesk-server" || { echo "上传失败"; read; exit 1; }
+scp "${SSH_OPTS[@]}" "$BIN" "$SSH_USER@$HOST:/tmp/rdesk-server" || { echo "上传失败"; read; exit 1; }
 
 echo "== 安装服务 =="
 ssh "${SSH_OPTS[@]}" "$SSH_USER@$HOST" sudo bash -s <<REMOTE
@@ -49,6 +52,7 @@ RDESK_ADMIN_PASS=$ADMIN_PASS
 RDESK_TURN_PORT=3478
 RDESK_RELAY_PORTS=49160-49200
 RDESK_PUBLIC_IP=$HOST
+RDESK_DATA=/var/lib/rdesk/domains.json
 ENV
 chmod 600 /etc/rdesk/env
 cat > /etc/systemd/system/rdesk.service <<UNIT
@@ -63,6 +67,9 @@ ExecStart=/usr/local/bin/rdesk-server
 Restart=always
 RestartSec=3
 DynamicUser=yes
+# 域数据（含密码哈希）持久化目录：/var/lib/rdesk，DynamicUser 下仅服务可写
+StateDirectory=rdesk
+StateDirectoryMode=0700
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

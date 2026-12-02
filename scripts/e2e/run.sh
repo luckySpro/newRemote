@@ -14,7 +14,7 @@ if [ "${1:-rust}" = go ]; then
   (cd "$R/server" && go build -o "$T/rdesk-server-go" .) || exit 1
   "$T/rdesk-server-go" $ARGS > "$T/server.log" 2>&1 & S=$!
 else
-  cp "$R/agent/target/debug/rdesk-agent" "$T/rdesk-server"   # 以 rdesk-server 名称启动，同时验证 argv[0] 分派
+  cp "${SERVER_BIN:-$R/agent/target/debug/rdesk-agent}" "$T/rdesk-server"   # 以 rdesk-server 名称启动，同时验证 argv[0] 分派；SERVER_BIN 可指定瘦服务端
   "$T/rdesk-server" $ARGS > "$T/server.log" 2>&1 & S=$!
 fi
 sleep 1

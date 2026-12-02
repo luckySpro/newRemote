@@ -13,8 +13,9 @@ permissions:
   contents: write
 
 jobs:
-  server:
-    name: server ${{ matrix.goos }}-${{ matrix.goarch }}
+  # 旧 Go 服务端：功能对齐期间保留作对照，产物名带 -go，阶段 6 删除
+  server-go:
+    name: server-go ${{ matrix.goos }}-${{ matrix.goarch }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -38,12 +39,60 @@ jobs:
         run: |
           ext=""; [ "$GOOS" = windows ] && ext=".exe"
           mkdir -p ../dist
-          go build -trimpath -ldflags="-s -w" -o "../dist/rdesk-server-$GOOS-$GOARCH$ext" .
+          go build -trimpath -ldflags="-s -w" -o "../dist/rdesk-server-go-$GOOS-$GOARCH$ext" .
+      - name: test
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        working-directory: server
+        run: go test ./...
       - uses: actions/upload-artifact@v4
         with:
-          name: rdesk-server-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: rdesk-server-go-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/*
 
+  # Rust 服务端（瘦构建：只含 server feature，不含采集/编码/键鼠依赖），部署到服务器用这个
+  server:
+    name: server ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-amd64, os: windows-latest,   target: x86_64-pc-windows-msvc,    ext: .exe }
+          - { name: linux-amd64,   os: ubuntu-22.04,     target: x86_64-unknown-linux-gnu,  ext: '' }
+          - { name: linux-arm64,   os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, ext: '' }
+          - { name: darwin-arm64,  os: macos-15,         target: aarch64-apple-darwin,      ext: '' }
+          - { name: darwin-amd64,  os: macos-15,         target: x86_64-apple-darwin,       ext: '' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: '${{ matrix.target }}' }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: 'agent -> target/server', key: server }
+      - name: build
+        working-directory: agent
+        shell: bash
+        run: cargo build --release --locked --no-default-features --features server --target ${{ matrix.target }} --target-dir target/server
+      - name: test
+        if: matrix.name == 'linux-amd64'
+        working-directory: agent
+        shell: bash
+        run: cargo test --locked --no-default-features --features server --target-dir target/server
+      - name: smoke test
+        if: matrix.name != 'darwin-amd64'
+        working-directory: agent
+        shell: bash
+        run: ./target/server/${{ matrix.target }}/release/rdesk-agent${{ matrix.ext }} version
+      - name: package
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp agent/target/server/${{ matrix.target }}/release/rdesk-agent${{ matrix.ext }} dist/rdesk-server-${{ matrix.name }}${{ matrix.ext }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rdesk-server-${{ matrix.name }}
+          path: dist/*
+
+  # 一体化客户端：Agent + 内置服务端（rdesk-agent server ...）
   agent:
     name: agent ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -83,7 +132,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [server, agent]
+    needs: [server-go, server, agent]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
