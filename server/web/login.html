@@ -7,35 +7,83 @@
 <style>
   body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #f4f5f7;
          font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
-  form { background: #fff; padding: 32px 28px; border-radius: 12px; box-shadow: 0 4px 24px rgba(0,0,0,.08); width: min(340px, 88vw); }
-  h1 { margin: 0 0 24px; font-size: 20px; color: #1f2937; }
-  label { display: block; font-size: 13px; color: #555; margin: 14px 0 6px; }
+  .card { background: #fff; padding: 28px 28px 24px; border-radius: 12px; box-shadow: 0 4px 24px rgba(0,0,0,.08); width: min(360px, 88vw); }
+  h1 { margin: 0 0 18px; font-size: 20px; color: #1f2937; }
+  .tabs { display: flex; gap: 4px; margin-bottom: 8px; border-bottom: 1px solid #e5e7eb; }
+  .tabs button { flex: 1; background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 0; font-size: 14px; color: #6b7280; cursor: pointer; margin: 0; width: auto; border-radius: 0; }
+  .tabs button.on { color: #1f2937; border-bottom-color: #1f2937; font-weight: 600; }
+  label { display: block; font-size: 13px; color: #555; margin: 12px 0 6px; }
+  .tip { font-size: 12px; color: #9ca3af; margin-top: 4px; }
   input { width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 16px; border: 1px solid #d1d5db; border-radius: 8px; }
   input:focus { outline: none; border-color: #2563eb; }
-  button { width: 100%; margin-top: 22px; padding: 11px; font-size: 16px; border: 0; border-radius: 8px; background: #1f2937; color: #fff; cursor: pointer; }
-  button:disabled { opacity: .6; }
+  .submit { width: 100%; margin-top: 20px; padding: 11px; font-size: 16px; border: 0; border-radius: 8px; background: #1f2937; color: #fff; cursor: pointer; }
+  .submit:disabled { opacity: .6; }
   #err { color: #dc2626; font-size: 13px; min-height: 18px; margin-top: 12px; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
-<form id="f">
+<div class="card">
   <h1>rdesk 远程管理</h1>
-  <label for="u">用户名</label>
-  <input id="u" autocomplete="username" autocapitalize="off" required>
-  <label for="p">密码</label>
-  <input id="p" type="password" autocomplete="current-password" required>
-  <button id="b">登录</button>
-  <div id="err"></div>
-</form>
+  <div class="tabs">
+    <button type="button" data-m="login" class="on">登录</button>
+    <button type="button" data-m="register" id="tabReg">注册新域</button>
+    <button type="button" data-m="join">加入域</button>
+  </div>
+  <form id="f">
+    <label for="d">域标识</label>
+    <input id="d" autocomplete="organization" autocapitalize="off" spellcheck="false" placeholder="如 acme">
+    <div class="tip" data-for="login">域成员填写所属域；系统管理员留空</div>
+    <div class="tip" data-for="register">小写字母、数字、连字符，2-32 位，注册后不可修改</div>
+    <div data-for="register">
+      <label for="n">域名称</label>
+      <input id="n" placeholder="公司或团队名称">
+    </div>
+    <div data-for="join">
+      <label for="i">邀请码</label>
+      <input id="i" autocapitalize="off" spellcheck="false" placeholder="向域管理员索取">
+    </div>
+    <label for="u">用户名</label>
+    <input id="u" autocomplete="username" autocapitalize="off" required>
+    <label for="p">密码</label>
+    <input id="p" type="password" autocomplete="current-password" required>
+    <div class="tip" data-for="register join">至少 8 位</div>
+    <button class="submit" id="b">登录</button>
+    <div id="err"></div>
+  </form>
+</div>
 <script>
-const f = document.getElementById('f'), b = document.getElementById('b'), err = document.getElementById('err');
+const $ = s => document.querySelector(s);
+const f = $('#f'), b = $('#b'), err = $('#err');
+let mode = 'login';
+const LABEL = { login: '登录', register: '注册并登录', join: '加入并登录' };
+function setMode(m) {
+  mode = m; err.textContent = '';
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.m === m));
+  document.querySelectorAll('[data-for]').forEach(x => x.hidden = !x.dataset.for.split(' ').includes(m));
+  $('#d').required = m !== 'login';
+  $('#i').required = m === 'join';
+  $('#p').autocomplete = m === 'login' ? 'current-password' : 'new-password';
+  b.textContent = LABEL[m];
+}
+document.querySelectorAll('.tabs button').forEach(x => x.onclick = () => setMode(x.dataset.m));
+// 从 URL 带入：/login.html?join&domain=acme&invite=xxx
+const q = new URLSearchParams(location.search);
+if (q.get('domain')) $('#d').value = q.get('domain');
+if (q.get('invite')) $('#i').value = q.get('invite');
+setMode(q.has('join') || q.get('invite') ? 'join' : q.has('register') ? 'register' : 'login');
+// 服务器关闭自助注册时隐藏“注册新域”
+fetch('/api/features').then(r => r.json()).then(x => { if (!x.register) { $('#tabReg').hidden = true; if (mode === 'register') setMode('login'); } }).catch(() => {});
+
 f.onsubmit = async e => {
   e.preventDefault(); b.disabled = true; err.textContent = '';
+  const body = { domain: $('#d').value.trim(), username: $('#u').value.trim(), password: $('#p').value };
+  if (mode === 'register') body.name = $('#n').value.trim();
+  if (mode === 'join') body.invite = $('#i').value.trim();
   try {
-    const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: u.value, password: p.value }) });
+    const r = await fetch('/api/' + mode, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (r.ok) return location.replace('/');
-    err.textContent = (await r.json().catch(() => ({}))).error || '登录失败';
+    err.textContent = (await r.json().catch(() => ({}))).error || '操作失败';
   } catch { err.textContent = '网络错误'; }
   b.disabled = false;
 };

@@ -29,6 +29,19 @@ rdesk-agent uninstall
 rdesk-agent console --server ws://服务器:8080
 ```
 
+### 域（公司 / 团队）
+
+在登录页「注册新域」即可自助创建自己的域（如 `acme`），注册者成为**所有者**：
+
+1. 「域管理」里复制**设备注册令牌**（形如 `d.acme.xxxx`），在设备上 `rdesk-agent install --server ... --token d.acme.xxxx`，设备即归入该域（Agent 无需升级）。
+2. 生成**邀请码 / 邀请链接**发给同事；对方在登录页「加入域」设置用户名密码后即可登录。
+3. 域成员登录时填写 域标识 + 用户名 + 密码，只能看到并远程使用本域设备；不同域互相隔离（设备 ID 可重名）。
+
+角色：所有者（唯一，可调整成员角色、邀请管理员）、管理员（邀请成员、移除成员、查看/轮换设备注册令牌）、成员（使用设备）。
+系统管理员（`-admin-user/-admin-pass` 登录，域留空）可查看全部域和设备、创建/删除域。
+服务端参数：`-data rdesk-data/domains.json`（域数据文件，含密码哈希，权限 0600，请备份）、`-allow-register=false`（关闭自助注册，仅系统管理员可建域）。
+使用域后 `-agent-token` 可留空（只接受域令牌）。
+
 macOS 首次运行需在「系统设置 → 隐私与安全性」授予 **屏幕录制** 和 **辅助功能**（安装后授权给 `~/Library/Application Support/rdesk/rdesk-agent`）。
 
 ## 构建
