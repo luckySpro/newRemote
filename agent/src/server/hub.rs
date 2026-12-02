@@ -23,6 +23,7 @@ pub struct AgentInfo {
     pub version: String,
     pub desktop: bool,
     pub shell: bool,
+    pub addr: String, // 接入时的来源 IP（服务端看到的地址）
 }
 
 impl AgentInfo {
@@ -41,6 +42,7 @@ impl AgentInfo {
             // 旧版 Agent 不带能力参数：默认视为有桌面
             desktop: g("desktop") != "0",
             shell: g("shell") == "1",
+            addr: String::new(),
         })
     }
 }
@@ -59,6 +61,8 @@ pub struct DeviceView {
     pub online: bool,
     pub last_seen: String,
     pub viewers: usize,
+    pub addr: String,         // 设备来源 IP
+    pub online_since: String, // 本次上线时间；离线时为最近一次上线时间
 }
 
 struct AgentConn {
@@ -78,6 +82,7 @@ struct Device {
     domain: String,
     online: bool,
     last_seen: SystemTime,
+    online_since: SystemTime,
     conn: Option<AgentConn>,
     viewers: HashMap<u64, ViewerHandle>,
 }
@@ -128,6 +133,8 @@ impl Hub {
                 online: d.online,
                 last_seen: util::rfc3339(d.last_seen),
                 viewers: d.viewers.len(),
+                addr: d.info.addr.clone(),
+                online_since: util::rfc3339(d.online_since),
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -143,6 +150,20 @@ impl Hub {
             c.1 += d.online as usize;
         }
         out
+    }
+
+    /// 从列表中移除一台离线设备（设备再次上线会重新出现）。
+    pub fn remove(&self, domain: &str, id: &str) -> Result<(), &'static str> {
+        let mut ds = self.devices.lock().unwrap();
+        let key = device_key(domain, id);
+        match ds.get(&key) {
+            None => Err("设备不存在"),
+            Some(d) if d.online => Err("设备在线，不能移除；请先在设备上卸载客户端"),
+            Some(_) => {
+                ds.remove(&key);
+                Ok(())
+            }
+        }
     }
 
     /// 域被删除：断开该域所有设备与查看者并移出列表。
@@ -180,9 +201,11 @@ impl Hub {
                     version: String::new(),
                     desktop: true,
                     shell: false,
+                    addr: String::new(),
                 },
                 online: false,
                 last_seen: SystemTime::now(),
+                online_since: SystemTime::now(),
                 conn: None,
                 viewers: HashMap::new(),
             });
@@ -192,6 +215,7 @@ impl Hub {
             d.info = info;
             d.online = true;
             d.last_seen = SystemTime::now();
+            d.online_since = d.last_seen;
             d.conn = Some(AgentConn {
                 gen,
                 tx: tx.clone(),
