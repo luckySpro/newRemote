@@ -25,7 +25,9 @@ server/            Go 服务端（设备中心、API、信令、STUN/TURN、登�
   main.go          Hub、/ws/agent、/ws/view、/api/*、命令行参数
   ws.go            标准库 WebSocket（RFC 6455）
   turn.go          STUN/TURN（RFC 5389/5766）：临时凭证、中继端口范围
-  auth.go          登录页会话（HMAC 签名 HttpOnly Cookie）、失败限速
+  auth.go          登录页会话（HMAC 签名 HttpOnly Cookie，载荷 域|用户|过期）、失败限速
+  domain.go        域（公司/团队）：注册、邀请码加入、角色、设备注册令牌，JSON 文件持久化（-data）
+  domain_api.go    域相关 /api/*（register/join/domain/domains…）
   web/             内嵌管理后台：index.html（桌面/终端/触控/键盘）、login.html、vendor/xterm.js
 agent/             Rust 客户端
   src/main.rs      子命令 run/install/uninstall/console/version、会话循环、能力探测
@@ -40,7 +42,8 @@ agent/             Rust 客户端
 
 ## 消息协议（经服务端 WebSocket 转发，服务端不解析业务内容）
 
-- Agent 连接：`/ws/agent?token&id&name&os&arch&desktop=0|1&shell=1&ver`；服务端回 `hello{stun_port}`
+- Agent 连接：`/ws/agent?token&id&name&os&arch&desktop=0|1&shell=1&ver`；服务端回 `hello{stun_port}`。token 为全局 `-agent-token`（不属于任何域）或域设备注册令牌 `d.<域>.<密钥>`（归入该域）
+- 查看端连接：`/ws/view?id&domain`；域成员的 domain 由服务端按会话强制为本域，系统管理员可指定任意域
 - 查看端 → Agent：`webrtc_offer{sid,offer}`、`start`（JPEG 兜底）、`mouse_move{x,y 归一化}`、`mouse_down/up{button}`、`wheel{dx,dy}`、`key_down/up{key}`、`shell_open/input/resize/close{sid}`
 - Agent → 查看端：`webrtc_answer|webrtc_error{sid}`、`shell_data{sid,data(base64)}`、`shell_exit`；二进制帧 = JPEG
 - 服务端 → 查看端：`agent_reconnected`；最后一个查看者离开 → 向 Agent 发 `stop`
@@ -70,4 +73,5 @@ agent/             Rust 客户端
 - 端到端测试：本地起服务端 + Agent（可用 `RDESK_TEST_PATTERN=1` 或 Xvfb），用 Playwright + Chrome 无头验证（`?relay` 强制中继、`?jpeg` 强制兜底）
 - 管理后台网页内嵌进服务端二进制：改了 `server/web/` 必须重新编译服务端
 - **不要提交**：`logs/`（含云端凭证）、`deploy/`、`*.pem`、构建产物（见 `.gitignore`）
-- 服务端启动参数：`-agent-token -admin-pass -public-ip -turn-port(3478) -relay-ports(49160-49200) -no-auth(仅测试)`；云防火墙放行 TCP 8080、UDP 3478、UDP 49160-49200
+- 服务端启动参数：`-agent-token(可空) -admin-pass -public-ip -turn-port(3478) -relay-ports(49160-49200) -data(域数据) -allow-register -no-auth(仅测试)`；云防火墙放行 TCP 8080、UDP 3478、UDP 49160-49200
+- 服务端测试：`cd server && go test ./...`（`domain_test.go` 含 HTTP 端到端：注册→接入设备→域隔离→邀请→移除）

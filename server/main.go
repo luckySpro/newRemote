@@ -28,6 +28,7 @@ var webFS embed.FS
 
 type Device struct {
 	ID       string    `json:"id"`
+	Domain   string    `json:"domain"` // 所属域；空表示用全局令牌接入（仅系统管理员可见）
 	Name     string    `json:"name"`
 	OS       string    `json:"os"`
 	Arch     string    `json:"arch"`
@@ -56,17 +57,58 @@ type Hub struct {
 
 func NewHub() *Hub { return &Hub{devices: map[string]*Device{}} }
 
-func (h *Hub) list() []Device {
+// deviceKey 设备在 Hub 中的键：不同域可以有同名设备 ID，互不冲突。
+func deviceKey(domain, id string) string { return domain + "/" + id }
+
+// list 返回登录者可见的设备：系统管理员看全部，域成员只看本域。
+func (h *Hub) list(who Identity) []Device {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := make([]Device, 0, len(h.devices))
 	for _, d := range h.devices {
+		if !who.CanSee(d.Domain) {
+			continue
+		}
 		c := *d
 		c.Viewers = len(d.viewers)
 		out = append(out, c)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// countByDomain 每个域的 [设备数, 在线数]。
+func (h *Hub) countByDomain() map[string][2]int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := map[string][2]int{}
+	for _, d := range h.devices {
+		c := out[d.Domain]
+		c[0]++
+		if d.Online {
+			c[1]++
+		}
+		out[d.Domain] = c
+	}
+	return out
+}
+
+// dropDomain 域被删除：断开该域所有设备并移出列表。
+func (h *Hub) dropDomain(domain string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for k, d := range h.devices {
+		if d.Domain != domain {
+			continue
+		}
+		if d.conn != nil {
+			d.conn.Close()
+		}
+		for v := range d.viewers {
+			v.conn.Close()
+		}
+		delete(h.devices, k)
+	}
 }
 
 func (h *Hub) broadcast(d *Device, v any) {
@@ -86,9 +128,21 @@ func sendJSON(c *WSConn, v any) {
 	_ = c.WriteText(b)
 }
 
-func (h *Hub) handleAgent(w http.ResponseWriter, r *http.Request, token string) {
+// agentDomain 校验 Agent 令牌：全局令牌 → 不属于任何域；域设备注册令牌 → 归入该域。
+func agentDomain(tok, global string, store *DomainStore) (string, bool) {
+	if global != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(global)) == 1 {
+		return "", true
+	}
+	if store != nil {
+		return store.DomainForEnrollToken(tok)
+	}
+	return "", false
+}
+
+func (h *Hub) handleAgent(w http.ResponseWriter, r *http.Request, token string, store *DomainStore) {
 	q := r.URL.Query()
-	if subtle.ConstantTimeCompare([]byte(q.Get("token")), []byte(token)) != 1 {
+	domain, ok := agentDomain(q.Get("token"), token, store)
+	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -103,10 +157,10 @@ func (h *Hub) handleAgent(w http.ResponseWriter, r *http.Request, token string) 
 	}
 
 	h.mu.Lock()
-	d, ok := h.devices[id]
+	d, ok := h.devices[deviceKey(domain, id)]
 	if !ok {
-		d = &Device{ID: id, viewers: map[*viewer]struct{}{}}
-		h.devices[id] = d
+		d = &Device{ID: id, Domain: domain, viewers: map[*viewer]struct{}{}}
+		h.devices[deviceKey(domain, id)] = d
 	}
 	if d.conn != nil {
 		d.conn.Close() // 同 ID 重连，踢掉旧连接
@@ -117,7 +171,7 @@ func (h *Hub) handleAgent(w http.ResponseWriter, r *http.Request, token string) 
 	d.Desktop = q.Get("desktop") != "0"
 	d.Shell = q.Get("shell") == "1"
 	h.mu.Unlock()
-	log.Printf("agent online: %s (%s, %s)", id, d.Name, d.OS)
+	log.Printf("agent online: %s/%s (%s, %s)", domain, id, d.Name, d.OS)
 	// 告诉 Agent 用哪个端口做 STUN（获取自己的公网映射地址）
 	sendJSON(c, map[string]any{"type": "hello", "stun_port": h.turnPort})
 	// Agent 重连后通知查看者重新协商（WebRTC 或 JPEG）
@@ -158,11 +212,20 @@ func (h *Hub) handleAgent(w http.ResponseWriter, r *http.Request, token string) 
 	}
 	h.mu.Unlock()
 	c.Close()
-	log.Printf("agent offline: %s", id)
+	log.Printf("agent offline: %s/%s", domain, id)
 }
 
 func (h *Hub) handleViewer(w http.ResponseWriter, r *http.Request) {
-	id := r.URL.Query().Get("id")
+	q := r.URL.Query()
+	id, domain := q.Get("id"), q.Get("domain")
+	who := IdentityFrom(r)
+	if !who.IsSystem() {
+		domain = who.Domain // 域成员只能连本域设备，忽略客户端传入的 domain
+	}
+	if !who.CanSee(domain) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	c, err := Upgrade(w, r)
 	if err != nil {
 		return
@@ -170,7 +233,7 @@ func (h *Hub) handleViewer(w http.ResponseWriter, r *http.Request) {
 	v := &viewer{conn: c, frames: make(chan []byte, 1), ctrl: make(chan []byte, 32)}
 
 	h.mu.Lock()
-	d, ok := h.devices[id]
+	d, ok := h.devices[deviceKey(domain, id)]
 	if !ok || d.conn == nil {
 		h.mu.Unlock()
 		sendJSON(c, map[string]any{"type": "error", "msg": "device offline"})
@@ -246,16 +309,27 @@ func main() {
 	publicHost := flag.String("public-host", env("RDESK_PUBLIC_HOST", ""), "浏览器访问 TURN 用的主机名，默认取请求的 Host")
 	tlsCert := flag.String("tls-cert", env("RDESK_TLS_CERT", ""), "TLS 证书文件（可选）")
 	tlsKey := flag.String("tls-key", env("RDESK_TLS_KEY", ""), "TLS 私钥文件（可选）")
+	dataFile := flag.String("data", env("RDESK_DATA", "rdesk-data/domains.json"), "域与成员数据文件（JSON）")
+	allowRegister := flag.Bool("allow-register", env("RDESK_ALLOW_REGISTER", "1") != "0", "允许任何人自助注册域；关闭后仅系统管理员可创建")
 	flag.Parse()
-	if *agentToken == "" || (*adminPass == "" && !*noAuth) {
-		log.Fatal("必须设置 -agent-token 和 -admin-pass（或环境变量 RDESK_AGENT_TOKEN / RDESK_ADMIN_PASS）")
+	if *adminPass == "" && !*noAuth {
+		log.Fatal("必须设置 -admin-pass（或环境变量 RDESK_ADMIN_PASS）")
 	}
+	if *agentToken == "" {
+		log.Printf("未设置 -agent-token：仅接受域设备注册令牌（d.<域>.<密钥>）")
+	}
+	store, err := OpenDomainStore(*dataFile)
+	if err != nil {
+		log.Fatalf("读取域数据 %s 失败：%v", *dataFile, err)
+	}
+	log.Printf("域数据：%s（自助注册：%v）", *dataFile, *allowRegister)
 
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		log.Fatal(err)
 	}
-	auth := &Auth{user: *adminUser, pass: *adminPass, secret: secret, disabled: *noAuth, failures: map[string][]time.Time{}}
+	auth := &Auth{user: *adminUser, pass: *adminPass, secret: secret, disabled: *noAuth, failures: map[string][]time.Time{},
+		domains: store, allowRegister: *allowRegister}
 
 	var turn *TurnServer
 	if *turnPort > 0 {
@@ -281,17 +355,8 @@ func main() {
 
 	hub := NewHub()
 	hub.turnPort = *turnPort
-	sub, _ := fs.Sub(webFS, "web")
-	files := http.FileServer(http.FS(sub))
-
-	admin := http.NewServeMux()
-	admin.Handle("/", files)
-	admin.HandleFunc("/api/devices", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(hub.list())
-	})
 	// 浏览器的 ICE 服务器配置：每次签发 1 小时有效的临时 TURN 凭证
-	admin.HandleFunc("/api/ice", func(w http.ResponseWriter, r *http.Request) {
+	ice := func(w http.ResponseWriter, r *http.Request) {
 		servers := []map[string]any{}
 		if turn != nil {
 			host := *publicHost
@@ -309,15 +374,8 @@ func main() {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"iceServers": servers})
-	})
-	admin.HandleFunc("/api/logout", auth.handleLogout)
-	admin.HandleFunc("/ws/view", hub.handleViewer)
-
-	root := http.NewServeMux()
-	root.HandleFunc("/ws/agent", func(w http.ResponseWriter, r *http.Request) { hub.handleAgent(w, r, *agentToken) })
-	root.HandleFunc("/api/login", auth.handleLogin)
-	root.Handle("/login.html", files)
-	root.Handle("/", auth.Require(admin))
+	}
+	root := newRouter(hub, auth, store, *agentToken, ice)
 	if *noAuth {
 		log.Printf("⚠️  已关闭后台登录（-no-auth）：同一网络内任何人都能查看和控制设备，仅限测试使用")
 	}
@@ -328,6 +386,34 @@ func main() {
 		log.Fatal(srv.ListenAndServeTLS(*tlsCert, *tlsKey))
 	}
 	log.Fatal(srv.ListenAndServe())
+}
+
+// newRouter 组装全部路由（main 与测试共用）。
+func newRouter(hub *Hub, auth *Auth, store *DomainStore, agentToken string, ice http.HandlerFunc) http.Handler {
+	sub, _ := fs.Sub(webFS, "web")
+	files := http.FileServer(http.FS(sub))
+
+	admin := http.NewServeMux()
+	admin.Handle("/", files)
+	admin.HandleFunc("/api/devices", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(hub.list(IdentityFrom(r)))
+	})
+	if ice != nil {
+		admin.HandleFunc("/api/ice", ice)
+	}
+	admin.HandleFunc("/api/logout", auth.handleLogout)
+	admin.HandleFunc("/ws/view", hub.handleViewer)
+	domainAPI := &DomainAPI{store: store, auth: auth, hub: hub}
+	domainAPI.mountAdmin(admin)
+
+	root := http.NewServeMux()
+	root.HandleFunc("/ws/agent", func(w http.ResponseWriter, r *http.Request) { hub.handleAgent(w, r, agentToken, store) })
+	root.HandleFunc("/api/login", auth.handleLogin)
+	domainAPI.mountPublic(root)
+	root.Handle("/login.html", files)
+	root.Handle("/", auth.Require(admin))
+	return root
 }
 
 func envInt(k string, def int) int {
