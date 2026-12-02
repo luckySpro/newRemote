@@ -8,7 +8,13 @@ on:
     branches: ['**']
     tags: ['v*']
   pull_request:
+  # 手动运行：填了 tag（如 v0.3.0）就在本次构建的提交上建标签并发布 Release（推不了标签时用这个）
   workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布的版本标签，如 v0.3.0（须与 agent/Cargo.toml 版本一致）；留空只构建'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -182,14 +188,23 @@ jobs:
           path: desktop/*
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'v'))
     needs: [server-go, server, agent, installer-windows]
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
+      - uses: actions/checkout@v4
+      - name: check version
+        run: |
+          ver=$(grep -m1 '^version' agent/Cargo.toml | cut -d'"' -f2)
+          if [ "v$ver" != "$TAG" ]; then echo "标签 $TAG 与 agent/Cargo.toml 版本 $ver 不一致"; exit 1; fi
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true, pattern: 'rdesk-*' }
       - run: cd dist && sha256sum * > SHA256SUMS.txt && ls -la
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
           files: dist/*
           generate_release_notes: true
