@@ -1,7 +1,8 @@
 //! Agent（被控端）：会话循环、能力探测、JPEG 兜底采集、键鼠输入线程。
 //! 只在 feature = "agent" 时编译；仅服务端的瘦构建不包含采集/编码/输入相关依赖。
 
-use crate::{capture, input, service, shell, webrtc};
+use crate::stats::{self, Local, StreamStats};
+use crate::{capture, input, service, shell, status, webrtc};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -19,6 +20,8 @@ struct Config {
     bitrate_kbps: u32,
     background: bool,
     desktop: bool,
+    status_port: u16,
+    os_version: String,
 }
 
 fn parse_args(raw: &[String]) -> Config {
@@ -42,6 +45,8 @@ fn parse_args(raw: &[String]) -> Config {
         bitrate_kbps: 2500,
         background: false,
         desktop: false,
+        status_port: status::DEFAULT_PORT,
+        os_version: String::new(),
     };
     while let Some(a) = args.next() {
         if a == "--background" {
@@ -57,6 +62,7 @@ fn parse_args(raw: &[String]) -> Config {
             "--fps" => c.fps = v.parse().unwrap_or(15).clamp(1, 60),
             "--bitrate" => c.bitrate_kbps = v.parse().unwrap_or(2500).clamp(200, 20000),
             "--quality" => c.quality = v.parse().unwrap_or(60).clamp(10, 95),
+            "--status-port" => c.status_port = v.parse().unwrap_or(status::DEFAULT_PORT),
             _ => eprintln!("未知参数 {a}"),
         }
     }
@@ -87,7 +93,7 @@ fn enc(s: &str) -> String {
 }
 
 /// 采集线程：running 为真时按 fps 采集并编码 JPEG，满了就丢帧（保证低延迟）。
-fn spawn_capture(running: Arc<AtomicBool>, tx: mpsc::Sender<Vec<u8>>, fps: u32, quality: u8) {
+fn spawn_capture(running: Arc<AtomicBool>, tx: mpsc::Sender<Vec<u8>>, fps: u32, quality: u8, stats: Arc<StreamStats>) {
     std::thread::spawn(move || {
         let mut cap = match capture::open() {
             Ok(c) => c,
@@ -101,10 +107,13 @@ fn spawn_capture(running: Arc<AtomicBool>, tx: mpsc::Sender<Vec<u8>>, fps: u32, 
             let t0 = Instant::now();
             match cap.capture() {
                 Ok(img) => {
+                    let t_enc = Instant::now();
+                    let (w, h) = img.dimensions();
                     let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
                     let mut buf = Vec::with_capacity(256 * 1024);
                     let mut e = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
                     if e.encode_image(&rgb).is_ok() {
+                        stats.frame(buf.len(), t_enc - t0, t_enc.elapsed(), w, h);
                         if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send(buf) {
                             break;
                         }
@@ -134,9 +143,38 @@ fn spawn_input() -> std::sync::mpsc::Sender<input::InputEvent> {
     tx
 }
 
-async fn session(cfg: &Config, input_tx: &std::sync::mpsc::Sender<input::InputEvent>) -> anyhow::Result<()> {
+/// 一路正在推送的画面：WebRTC 会话（sid 为浏览器生成）或 JPEG 兜底（sid 固定为 "jpeg"）。
+struct Stream {
+    sid: String,
+    stop: Arc<AtomicBool>,
+    stats: Arc<StreamStats>,
+}
+
+/// 浏览器回报的 view_stats 只保留数字和短字符串，防止异常数据撑大内存或注入本机状态页。
+fn sanitize_view(v: &serde_json::Value) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    if let Some(m) = v.as_object() {
+        for (k, x) in m.iter().take(32) {
+            if k == "type" || k.len() > 32 {
+                continue;
+            }
+            match x {
+                serde_json::Value::Number(_) | serde_json::Value::Bool(_) | serde_json::Value::Null => { out.insert(k.clone(), x.clone()); }
+                serde_json::Value::String(s) => { out.insert(k.clone(), serde_json::Value::String(s.chars().take(80).collect())); }
+                _ => {}
+            }
+        }
+    }
+    serde_json::Value::Object(out)
+}
+
+async fn session(
+    cfg: &Config,
+    input_tx: &std::sync::mpsc::Sender<input::InputEvent>,
+    local: &Arc<std::sync::Mutex<Local>>,
+) -> anyhow::Result<()> {
     let url = format!(
-        "{}/ws/agent?token={}&id={}&name={}&os={}&arch={}&desktop={}&shell=1&ver={}",
+        "{}/ws/agent?token={}&id={}&name={}&os={}&arch={}&desktop={}&shell=1&ver={}&osver={}",
         cfg.server.trim_end_matches('/'),
         enc(&cfg.token),
         enc(&cfg.id),
@@ -144,19 +182,32 @@ async fn session(cfg: &Config, input_tx: &std::sync::mpsc::Sender<input::InputEv
         std::env::consts::OS,
         std::env::consts::ARCH,
         cfg.desktop as u8,
-        env!("CARGO_PKG_VERSION")
+        env!("CARGO_PKG_VERSION"),
+        enc(&cfg.os_version)
     );
-    let (ws, _) = tokio_tungstenite::connect_async(url).await?;
+    let (ws, _) = match tokio_tungstenite::connect_async(url).await {
+        Ok(x) => x,
+        Err(e) => {
+            local.lock().unwrap().last_error = format!("{e}");
+            return Err(e.into());
+        }
+    };
     println!("已连接服务器 {}，设备 ID：{}", cfg.server, cfg.id);
+    {
+        let mut l = local.lock().unwrap();
+        l.connected_since = Some(Instant::now());
+        l.last_error.clear();
+    }
     let (mut sink, mut stream) = ws.split();
 
     let (frame_tx, mut frame_rx) = mpsc::channel::<Vec<u8>>(2);
-    let mut running: Option<Arc<AtomicBool>> = None;
-    let mut rtc_sessions: Vec<Arc<AtomicBool>> = Vec::new();
+    let mut streams: Vec<Stream> = Vec::new();
     let mut stun: Option<std::net::SocketAddr> = None;
     let mut shells = shell::Shells::default();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
     let mut ping = tokio::time::interval(Duration::from_secs(20));
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut last_tick = Instant::now();
 
     let result = loop {
         tokio::select! {
@@ -169,17 +220,50 @@ async fn session(cfg: &Config, input_tx: &std::sync::mpsc::Sender<input::InputEv
                 let Message::Text(txt) = msg else { continue };
                 let v: serde_json::Value = match serde_json::from_str(&txt) { Ok(v) => v, Err(_) => continue };
                 match v["type"].as_str() {
-                    Some("start") if running.is_none() => {
+                    Some("start") if cfg.desktop && !streams.iter().any(|s| s.sid == "jpeg") => {
                         println!("开始推送画面");
+                        // JPEG 线程用 running=true 表示继续；停止时置 false（与 WebRTC 的 stop 语义相反）
                         let flag = Arc::new(AtomicBool::new(true));
-                        spawn_capture(flag.clone(), frame_tx.clone(), cfg.fps, cfg.quality);
-                        running = Some(flag);
+                        let st = Arc::new(StreamStats::default());
+                        st.set_connected(true);
+                        spawn_capture(flag.clone(), frame_tx.clone(), cfg.fps, cfg.quality, st.clone());
+                        streams.push(Stream { sid: "jpeg".into(), stop: flag, stats: st });
                     }
+                    Some("start") if cfg.desktop => {}
                     Some("stop") => {
                         println!("停止推送画面");
-                        if let Some(f) = running.take() { f.store(false, Ordering::Relaxed); }
-                        for s in rtc_sessions.drain(..) { s.store(true, Ordering::Relaxed); }
+                        stop_streams(&mut streams);
                         shells.close_all();
+                        let mut l = local.lock().unwrap();
+                        l.streams.clear();
+                        l.views.clear();
+                    }
+                    // 延时探测：原样回显，浏览器据此算出经服务器转发的往返时间（JPEG/终端模式下的网络延时）
+                    Some("latency_probe") => {
+                        let msg = serde_json::json!({"type": "latency_echo", "t": v["t"], "pid": v["pid"]});
+                        if let Err(e) = sink.send(Message::Text(msg.to_string())).await { break Err(e.into()); }
+                    }
+                    // 浏览器每 2 秒回报一次它测到的连接质量，显示在本机状态页
+                    Some("view_stats") => {
+                        let sid = v["sid"].as_str().unwrap_or("").chars().take(40).collect::<String>();
+                        let mut l = local.lock().unwrap();
+                        l.views.retain(|(s, _, _)| *s != sid);
+                        if l.views.len() < 16 {
+                            l.views.push((sid, sanitize_view(&v), Instant::now()));
+                        }
+                    }
+                    // 服务端通知控制端进出（带用户名与 IP）
+                    Some("viewer_join") => {
+                        let g = |k: &str| v[k].as_str().unwrap_or("").chars().take(64).collect::<String>();
+                        let vid = v["vid"].to_string();
+                        let mut l = local.lock().unwrap();
+                        l.viewers.retain(|x| x.0 != vid);
+                        println!("控制端接入：{} {}", g("user"), g("ip"));
+                        l.viewers.push((vid, g("user"), g("ip"), Instant::now()));
+                    }
+                    Some("viewer_leave") => {
+                        let vid = v["vid"].to_string();
+                        local.lock().unwrap().viewers.retain(|x| x.0 != vid);
                     }
                     Some(t) if t.starts_with("shell_") => { shells.handle(&v, &out_tx); }
                     Some("start" | "webrtc_offer") if !cfg.desktop => {
@@ -193,12 +277,14 @@ async fn session(cfg: &Config, input_tx: &std::sync::mpsc::Sender<input::InputEv
                         if let Some(s) = stun { println!("STUN 服务器 {s}"); }
                     }
                     Some("webrtc_offer") => {
-                        rtc_sessions.retain(|s| !s.load(Ordering::Relaxed));
+                        streams.retain(|s| s.sid == "jpeg" || !s.stop.load(Ordering::Relaxed));
                         let stop = Arc::new(AtomicBool::new(false));
-                        let params = webrtc::Params { fps: cfg.fps, bitrate_kbps: cfg.bitrate_kbps, stun };
+                        let st = Arc::new(StreamStats::default());
+                        let params = webrtc::Params { fps: cfg.fps, bitrate_kbps: cfg.bitrate_kbps, stun, stats: st.clone() };
                         let reply = match webrtc::start(&v["offer"], params, stop.clone()) {
                             Ok(answer) => {
-                                rtc_sessions.push(stop);
+                                let sid = v["sid"].as_str().unwrap_or("").chars().take(40).collect();
+                                streams.push(Stream { sid, stop, stats: st });
                                 serde_json::json!({"type": "webrtc_answer", "sid": v["sid"], "answer": answer})
                             }
                             Err(e) => {
@@ -225,15 +311,51 @@ async fn session(cfg: &Config, input_tx: &std::sync::mpsc::Sender<input::InputEv
             _ = ping.tick() => {
                 if let Err(e) = sink.send(Message::Ping(Vec::new())).await { break Err(e.into()); }
             }
+            // 每秒汇总各路画面的统计，发给查看端（agent_stats）并更新本机状态页
+            _ = tick.tick() => {
+                let dt = last_tick.elapsed();
+                last_tick = Instant::now();
+                streams.retain(|s| if s.sid == "jpeg" { s.stop.load(Ordering::Relaxed) } else { !s.stop.load(Ordering::Relaxed) });
+                let info = stats::agent_info(&cfg.os_version);
+                let mut snaps = Vec::new();
+                for s in &streams {
+                    let snap = s.stats.take(dt);
+                    snaps.push((s.sid.clone(), snap.clone()));
+                    let msg = serde_json::json!({"type": "agent_stats", "sid": s.sid, "stats": snap, "info": info});
+                    if let Err(e) = sink.send(Message::Text(msg.to_string())).await { return finish(Err(e.into()), &mut streams, &mut shells, local); }
+                }
+                let mut l = local.lock().unwrap();
+                l.streams = snaps;
+                l.views.retain(|(_, _, t)| t.elapsed() < Duration::from_secs(30));
+            }
         }
     };
-    if let Some(f) = running.take() {
-        f.store(false, Ordering::Relaxed);
+    finish(result, &mut streams, &mut shells, local)
+}
+
+/// 停止所有画面推送。JPEG 线程以 false 表示停止，WebRTC 以 true 表示停止。
+fn stop_streams(streams: &mut Vec<Stream>) {
+    for s in streams.drain(..) {
+        s.stop.store(s.sid != "jpeg", Ordering::Relaxed);
     }
-    for s in rtc_sessions.drain(..) {
-        s.store(true, Ordering::Relaxed);
-    }
+}
+
+fn finish(
+    result: anyhow::Result<()>,
+    streams: &mut Vec<Stream>,
+    shells: &mut shell::Shells,
+    local: &Arc<std::sync::Mutex<Local>>,
+) -> anyhow::Result<()> {
+    stop_streams(streams);
     shells.close_all();
+    let mut l = local.lock().unwrap();
+    l.connected_since = None;
+    l.viewers.clear();
+    l.streams.clear();
+    l.views.clear();
+    if let Err(e) = &result {
+        l.last_error = format!("{e:#}");
+    }
     result
 }
 
@@ -243,6 +365,7 @@ pub fn usage() -> ! {
          rdesk-agent install --server ... --token ... [--name 名称]   安装为开机自启服务\n  \
          rdesk-agent uninstall                                     卸载服务\n  \
          rdesk-agent console [--server ...]                        打开管理控制台\n  \
+         rdesk-agent status [--status-port 47800]                  查看本机实时远程状态（也可浏览器打开 http://127.0.0.1:47800/）\n  \
          rdesk-agent server -agent-token 令牌 -admin-pass 密码 ...  运行服务端（-h 查看参数）\n  \
          rdesk-agent version"
     );
@@ -280,6 +403,13 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
             }
             return;
         }
+        "status" => {
+            if let Err(e) = status::print(cfg.status_port).await {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         _ => usage(),
     }
 
@@ -301,10 +431,21 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
         Err(e) => println!("能力：仅远程 Shell（无可用桌面：{e}）"),
     }
 
+    cfg.os_version = stats::os_version();
+    let local = Arc::new(std::sync::Mutex::new(Local {
+        server: cfg.server.clone(),
+        id: cfg.id.clone(),
+        name: cfg.name.clone(),
+        desktop: cfg.desktop,
+        os_version: cfg.os_version.clone(),
+        ..Default::default()
+    }));
+    status::spawn(cfg.status_port, local.clone());
+
     let input_tx = spawn_input();
     let mut backoff = 1u64;
     loop {
-        match session(&cfg, &input_tx).await {
+        match session(&cfg, &input_tx, &local).await {
             Ok(()) => { eprintln!("连接关闭"); backoff = 1; }
             Err(e) => eprintln!("连接错误：{e:#}"),
         }

@@ -203,6 +203,34 @@
     #list.rows .acts { width: auto; }
     #bar { gap: 6px; padding: 0 8px; } #bar .lbl { display: none; } #stat { display: none; }
   }
+  /* ---------- 远程状态面板（会话页右上浮层）与活动会话 ---------- */
+  #netBtn { gap: 6px; font-variant-numeric: tabular-nums; }
+  .sig { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; }
+  .sig i { width: 3px; border-radius: 1px; background: #4a5263; }
+  .sig i:nth-child(1) { height: 5px; } .sig i:nth-child(2) { height: 8px; } .sig i:nth-child(3) { height: 11px; } .sig i:nth-child(4) { height: 14px; }
+  .sig.q4 i, .sig.q3 i:nth-child(-n+3) { background: #22c55e; }
+  .sig.q2 i:nth-child(-n+2) { background: #eab308; }
+  .sig.q1 i:nth-child(1) { background: #ef4444; }
+  #netPanel { position: absolute; top: 56px; right: 12px; z-index: 25; width: 320px; max-width: calc(100vw - 24px); max-height: calc(100% - 68px); overflow-y: auto;
+    background: #fff; color: var(--text); border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,.35); font-size: 13px; }
+  #netPanel .nh { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); font-size: 15px; font-weight: 600; }
+  #netPanel .nh .sig { height: 18px; gap: 3px; } #netPanel .nh .sig i { width: 4px; background: #d5dae3; }
+  #netPanel .nh .sig i:nth-child(1) { height: 6px; } #netPanel .nh .sig i:nth-child(2) { height: 10px; } #netPanel .nh .sig i:nth-child(3) { height: 14px; } #netPanel .nh .sig i:nth-child(4) { height: 18px; }
+  #netPanel .nh .sig.q4 i, #netPanel .nh .sig.q3 i:nth-child(-n+3) { background: #16a34a; }
+  #netPanel .nh .sig.q2 i:nth-child(-n+2) { background: #d97706; } #netPanel .nh .sig.q1 i:nth-child(1) { background: #dc2626; }
+  #netPanel .nh .x { margin-left: auto; border: 0; background: none; color: var(--faint); cursor: pointer; padding: 4px; border-radius: 6px; display: grid; }
+  #netPanel .nh .x:hover { background: #f1f3f7; color: var(--text); } #netPanel .nh .x svg { width: 16px; height: 16px; }
+  #netPanel dl { margin: 0; padding: 10px 16px; display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 7px 10px; border-bottom: 1px solid #eef0f4; }
+  #netPanel dl:last-child { border-bottom: 0; }
+  #netPanel dt { color: var(--sub); }
+  #netPanel dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  #netPanel .na { color: var(--faint); }
+  #netPanel .foot { padding: 8px 16px 12px; color: var(--faint); font-size: 11px; }
+  #liveSessions h2 { display: flex; align-items: center; gap: 8px; }
+  #liveSessions .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 0 3px var(--ok-soft); }
+  #liveSessions td { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #liveSessions .sig { vertical-align: -2px; margin-right: 4px; }
+  @media (max-width: 760px) { #netBtn .rt { display: none; } #netPanel { top: 52px; right: 8px; } }
 </style>
 </head>
 <body>
@@ -313,12 +341,14 @@
     <button class="btn" id="back" title="返回设备列表"><svg><use href="#i-back"/></svg><span class="lbl">设备</span></button>
     <span id="title">未连接</span><span id="mode" hidden></span><span id="stat"></span>
     <span class="spacer"></span>
+    <button class="btn" id="netBtn" hidden title="连接信息"><span class="sig" id="netBars"><i></i><i></i><i></i><i></i></span><span class="rt" id="netRtt">—</span></button>
     <button class="btn" id="kbd" hidden title="弹出键盘"><svg><use href="#i-kbd"/></svg><span class="lbl">键盘</span></button>
     <button class="btn" id="zoomreset" hidden>1:1</button>
     <button class="btn" id="fs" title="全屏"><svg><use href="#i-full"/></svg><span class="lbl">全屏</span></button>
     <button class="btn danger" id="close" hidden><svg><use href="#i-x"/></svg><span class="lbl">断开</span></button>
   </div>
   <input id="kin" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="position:fixed;left:-1000px;top:0;opacity:0;width:1px;height:1px">
+  <div id="netPanel" hidden></div>
   <div id="stage">
     <div id="empty"><div class="spin"></div><div id="emptyTxt">正在连接…</div></div>
     <video id="vid" autoplay playsinline muted tabindex="0" hidden></video>
@@ -601,6 +631,7 @@ function fallbackToJpeg(reason) {
 async function startWebRTC() {
   if (!window.RTCPeerConnection) return fallbackToJpeg('浏览器不支持 WebRTC');
   sid = Math.random().toString(36).slice(2);
+  live.prev = null; live.agent = null;
   const ice = await (await fetch('/api/ice')).json().catch(() => ({ iceServers: [] }));
   // ?relay 强制走 TURN 中继，用于测试跨网络场景
   const forceRelay = new URLSearchParams(location.search).has('relay');
@@ -650,8 +681,10 @@ function stopShell() {
 }
 window.addEventListener('resize', () => { if (fit && term) fit.fit(); });
 
+let curDev = {};
 function connect(id, name, kind = 'desktop', domain = '') {
   disconnect();
+  curDev = { id, domain };
   store.set('recent', [id, ...store.get('recent', []).filter(x => x !== id)].slice(0, 20));
   $('#session').hidden = false;
   $('#emptyTxt').textContent = '正在连接…';
@@ -672,6 +705,7 @@ function connect(id, name, kind = 'desktop', domain = '') {
   ws.onmessage = async ev => {
     if (typeof ev.data === 'string') {
       const m = JSON.parse(ev.data);
+      if (liveOnMessage(m)) return;
       if (m.type === 'error') alert(m.msg);
       else if (m.type === 'shell_data' && m.sid === shellSid && term) term.write(b64dec(m.data));
       else if (m.type === 'shell_exit' && m.sid === shellSid && term) term.write('\r\n\x1b[90m[会话已结束]\x1b[0m\r\n');
@@ -688,7 +722,10 @@ function connect(id, name, kind = 'desktop', domain = '') {
       return;
     }
     if (mode !== 'jpeg') return;
+    live.jpegBytes += ev.data.size;
+    const t0 = performance.now();
     const bmp = await createImageBitmap(ev.data);
+    live.decodeMs.push(performance.now() - t0);
     if (cv.width !== bmp.width || cv.height !== bmp.height) { cv.width = bmp.width; cv.height = bmp.height; }
     ctx.drawImage(bmp, 0, 0); bmp.close();
     frames++;
@@ -708,6 +745,7 @@ function disconnect() {
   if (ws) { const w = ws; ws = null; w.close(); }
   vid.srcObject = null;
   setMode('');
+  liveReset();
 }
 function leave() { disconnect(); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); $('#session').hidden = true; refresh(); }
 $('#close').onclick = leave;
@@ -839,30 +877,176 @@ kin.addEventListener('keydown', e => {
   if (special.includes(e.key)) { e.preventDefault(); tapKey(e.key); }
 });
 
-// 帧率统计：WebRTC 读 getStats，JPEG 数帧
-setInterval(async () => {
+// ===== 远程状态面板 =====
+// 数据来源：浏览器 WebRTC getStats（网络延时、丢包、帧率、码率、解码）+ Agent 每秒上报的 agent_stats
+// （采集/编码耗时、编码器、采集方式、版本、系统）+ 服务端的 session_info（双方 IP）。
+// JPEG/终端模式没有 getStats，网络延时用 latency_probe 经服务器往返测得。测不到的一律显示“—”。
+const live = { agent: null, info: null, ips: null, probeRtt: null, pid: Math.random().toString(36).slice(2), jpegBytes: 0, decodeMs: [], prev: null, cur: {}, tick: 0 };
+function liveReset() {
+  Object.assign(live, { agent: null, info: null, ips: null, probeRtt: null, jpegBytes: 0, decodeMs: [], prev: null, cur: {}, tick: 0 });
+  $('#netBtn').hidden = true; $('#netPanel').hidden = true; $('#stat').textContent = '';
+}
+// 处理与状态面板有关的消息；返回 true 表示已处理
+function liveOnMessage(m) {
+  if (m.type === 'session_info') { live.ips = m; return true; }
+  if (m.type === 'latency_echo') { if (m.pid === live.pid) live.probeRtt = performance.now() - m.t; return true; }
+  if (m.type === 'agent_stats') {
+    const want = mode === 'jpeg' ? 'jpeg' : sid;
+    if (m.info) live.info = m.info;
+    if (m.sid === want) live.agent = m.stats;
+    return true;
+  }
+  return false;
+}
+const nOk = v => typeof v === 'number' && isFinite(v);
+function quality(rtt) { return !nOk(rtt) ? 0 : rtt < 60 ? 4 : rtt < 120 ? 3 : rtt < 250 ? 2 : 1; }
+function setBars(el, rtt) { el.className = 'sig q' + quality(rtt); }
+function fmtKbps(k) { return !nOk(k) ? null : k >= 1000 ? (k / 1000).toFixed(1) + ' Mbps' : Math.round(k) + ' kbps'; }
+const OSN = { macos: 'macOS', windows: 'Windows', linux: 'Linux' };
+const secure = () => location.protocol === 'https:';
+
+async function liveSample() {
+  const c = { mode };
+  const a = live.agent || {}, info = live.info;
   if (mode === 'webrtc' && pc) {
     const st = await pc.getStats();
+    let inb = null, pair = null, codec = null;
     st.forEach(r => {
-      if (r.type === 'inbound-rtp' && r.kind === 'video') {
-        const kbps = window._lastBytes != null ? Math.round((r.bytesReceived - window._lastBytes) * 8 / 1000) : 0;
-        window._lastBytes = r.bytesReceived;
-        $('#stat').textContent = `${Math.round(r.framesPerSecond || 0)} fps · ${kbps} kbps · ${vid.videoWidth}×${vid.videoHeight}`;
-      }
+      if (r.type === 'inbound-rtp' && r.kind === 'video') inb = r;
+      if (r.type === 'transport' && r.selectedCandidatePairId) pair = st.get(r.selectedCandidatePairId);
     });
-    st.forEach(r => {
-      if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') {
-        const lc = st.get(r.localCandidateId);
-        const path = lc && lc.candidateType === 'relay' ? '中继' : 'P2P 直连';
-        $('#mode').textContent = 'WebRTC · H.264 · ' + path;
+    if (!pair) st.forEach(r => { if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') pair = r; });
+    if (inb && inb.codecId) codec = st.get(inb.codecId);
+    const p = live.prev, dt = p ? (performance.now() - p.t) / 1000 : 0;
+    if (inb) {
+      c.fps = nOk(inb.framesPerSecond) ? inb.framesPerSecond : null;
+      if (p && dt > 0) {
+        c.kbps = (inb.bytesReceived - p.bytes) * 8 / 1000 / dt;
+        const lost = (inb.packetsLost || 0) - p.lost, recv = inb.packetsReceived - p.recv;
+        c.loss = lost + recv > 0 ? Math.max(0, lost) / (lost + recv) * 100 : 0;
+        const em = (inb.jitterBufferEmittedCount || 0) - p.em;
+        if (em > 0) c.jitter_ms = ((inb.jitterBufferDelay || 0) - p.jb) / em * 1000;
+        const fd = (inb.framesDecoded || 0) - p.fd;
+        if (fd > 0) c.decode_ms = ((inb.totalDecodeTime || 0) - p.dec) / fd * 1000;
       }
-    });
-  } else {
-    $('#stat').textContent = mode === 'jpeg' ? frames + ' fps' : '';
-    window._lastBytes = null;
+      live.prev = { t: performance.now(), bytes: inb.bytesReceived, lost: inb.packetsLost || 0, recv: inb.packetsReceived, em: inb.jitterBufferEmittedCount || 0, jb: inb.jitterBufferDelay || 0, fd: inb.framesDecoded || 0, dec: inb.totalDecodeTime || 0 };
+      c.width = inb.frameWidth || vid.videoWidth; c.height = inb.frameHeight || vid.videoHeight;
+      c.decoder = inb.decoderImplementation || null;
+      c.hw_decode = typeof inb.powerEfficientDecoder === 'boolean' ? inb.powerEfficientDecoder : null;
+    }
+    if (codec && codec.mimeType) c.codec = codec.mimeType.replace(/^video\//, '').replace('H264', 'H.264');
+    if (pair) {
+      if (nOk(pair.currentRoundTripTime)) c.rtt_ms = pair.currentRoundTripTime * 1000;
+      const lc = st.get(pair.localCandidateId), rc = st.get(pair.remoteCandidateId);
+      const relay = (lc && lc.candidateType === 'relay') || (rc && rc.candidateType === 'relay');
+      const proto = ((lc && (lc.relayProtocol || lc.protocol)) || 'udp').toUpperCase();
+      c.path = relay ? 'relay' : 'p2p';
+      c.channel = relay ? `${proto} 安全中转连接（TURN）` : `${proto} P2P 直连` + (rc && rc.candidateType === 'host' ? '（局域网）' : '（穿透）');
+      c.peer_addr = rc && rc.address ? `${rc.address}:${rc.port}` : null;
+      $('#mode').textContent = 'WebRTC · H.264 · ' + (relay ? '中继' : 'P2P 直连');
+    }
+  } else if (mode === 'jpeg' || mode === 'shell') {
+    wsSend({ type: 'latency_probe', t: performance.now(), pid: live.pid });
+    c.rtt_ms = live.probeRtt;
+    c.channel = 'WebSocket 经服务器转发' + (secure() ? '（TLS 加密）' : '（未加密）');
+    c.path = 'server';
+    if (mode === 'jpeg') {
+      c.fps = frames; c.kbps = live.jpegBytes * 8 / 1000; c.codec = 'JPEG';
+      c.width = cv.width || null; c.height = cv.height || null;
+      if (live.decodeMs.length) c.decode_ms = live.decodeMs.reduce((x, y) => x + y, 0) / live.decodeMs.length;
+      c.decoder = 'createImageBitmap'; c.hw_decode = null;
+    }
   }
+  live.jpegBytes = 0; live.decodeMs = [];
+  // 帧延时（估算）= 被控端采集 + 编码 + 单程网络（RTT/2）+ 接收缓冲 + 解码；任一项缺失则不显示
+  if (mode !== 'shell' && nOk(a.capture_ms) && nOk(a.encode_ms) && nOk(c.rtt_ms) && nOk(c.decode_ms))
+    c.frame_ms = a.capture_ms + a.encode_ms + c.rtt_ms / 2 + (c.jitter_ms || 0) + c.decode_ms;
+  live.cur = c;
+  return c;
+}
+
+function liveRender() {
+  const c = live.cur, a = live.agent || {}, i = live.info, ips = live.ips || {};
+  const dev = devices.find(d => d.id === curDev.id && (d.domain || '') === (curDev.domain || '')) || {};
+  setBars($('#netBars'), c.rtt_ms);
+  $('#netRtt').textContent = nOk(c.rtt_ms) ? Math.round(c.rtt_ms) + ' ms' : '—';
+  if (mode === 'webrtc' || mode === 'jpeg')
+    $('#stat').textContent = [nOk(c.fps) ? Math.round(c.fps) + ' fps' : '', fmtKbps(c.kbps) || '', c.width ? `${c.width}×${c.height}` : ''].filter(Boolean).join(' · ');
+  else $('#stat').textContent = '';
+  if ($('#netPanel').hidden) return;
+  const na = (why = '暂无数据') => `<span class="na" title="${esc(why)}">—</span>`;
+  const v = (x, why) => x == null || x === '' ? na(why) : esc(x);
+  const ms = (x, why) => nOk(x) ? Math.round(x) + ' ms' : na(why);
+  const old = '被控端版本未上报此项（需升级客户端）';
+  const video = mode === 'webrtc' || mode === 'jpeg';
+  const enc = mode === 'jpeg' ? '软编（JPEG）' : i ? (i.hw_encode ? '硬编' : '软编') + `（${i.encoder}）` : null;
+  const dec = c.hw_decode == null ? (mode === 'jpeg' ? '软解' : null) : c.hw_decode ? '硬解' : '软解';
+  const decName = c.decoder ? `（${c.decoder}）` : '';
+  const osv = i ? `${i.os_version || OSN[i.os] || i.os} · ${i.arch}` : dev.os_version ? `${dev.os_version} · ${dev.arch}` : dev.os ? `${OSN[dev.os] || dev.os} · ${dev.arch}` : null;
+  const ver = i ? 'v' + i.version : dev.version ? 'v' + dev.version : null;
+  const row = (k, val, tip) => `<dt${tip ? ` title="${esc(tip)}"` : ''}>${k}</dt><dd>${val}</dd>`;
+  const parts = [`<div class="nh"><span class="sig q${quality(c.rtt_ms)}"><i></i><i></i><i></i><i></i></span>网络延时：${nOk(c.rtt_ms) ? Math.round(c.rtt_ms) + ' ms' : '—'}
+    <button class="x" onclick="$('#netPanel').hidden=true" title="关闭">${icon('x')}</button></div>`];
+  if (video) parts.push(`<dl>
+    ${row('帧延时', nOk(c.frame_ms) ? '约 ' + Math.round(c.frame_ms) + ' ms' : na('需要被控端的采集/编码耗时与本端解码耗时'), '估算：采集 + 编码 + 单程网络 + 接收缓冲 + 解码')}
+    ${row('帧率', nOk(c.fps) ? Math.round(c.fps) + ' fps' : na())}
+    ${row('带宽占用', fmtKbps(c.kbps) || na())}
+    ${row('丢包率', mode === 'jpeg' ? na('JPEG 兜底走 TCP（WebSocket），不会丢包，只会变慢') : nOk(c.loss) ? c.loss.toFixed(1) + '%' : na())}
+  </dl>`);
+  parts.push(`<dl>
+    ${row('连接通道', v(c.channel), c.peer_addr ? '对端地址 ' + c.peer_addr : '')}
+    ${row('被控端 IP', v(ips.agent_ip, '服务端未提供（旧版服务端）'), '服务端看到的被控端地址')}
+    ${row('控制端 IP', v(ips.viewer_ip, '服务端未提供（旧版服务端）'), '服务端看到的本机地址')}
+    ${row('客户端版本', v(ver))}
+    ${row('客户端系统', v(osv))}
+  </dl>`);
+  if (video) parts.push(`<dl>
+    ${row('编解码器', enc || dec ? `${enc ? esc(enc) : na(old)} / ${dec ? esc(dec + decName) : na('浏览器未提供解码器信息')}` : na(old))}
+    ${row('编码模式', mode === 'jpeg' ? 'JPEG' : v(c.codec || (i && i.codec)) + (i && mode === 'webrtc' ? ` <span class="na">${esc(i.profile)}</span>` : ''))}
+    ${row('采集方式', v(i && i.capture, old))}
+    ${row('分辨率', c.width ? `${c.width}×${c.height}` : na())}
+    ${row('采集 / 编码', nOk(a.capture_ms) ? `${a.capture_ms} ms / ${a.encode_ms} ms` : na(old), '被控端每帧平均耗时（采集含缩放与色彩转换）')}
+    ${row('解码', ms(c.decode_ms, '浏览器未提供'))}
+  </dl>`);
+  parts.push('<div class="foot">每秒刷新 · 鼠标悬停在项目名上可查看说明</div>');
+  $('#netPanel').innerHTML = parts.join('');
+}
+
+$('#netBtn').onclick = () => { $('#netPanel').hidden = !$('#netPanel').hidden; liveRender(); };
+setInterval(async () => {
+  if (!ws || !mode) { frames = 0; return; }
+  $('#netBtn').hidden = false;
+  const c = await liveSample().catch(() => live.cur);
   frames = 0;
+  liveRender();
+  // 每 2 秒把本端测到的数据回报给被控端（本机状态页）与服务端（活动会话列表）
+  if (++live.tick % 2 === 0) {
+    const r = x => nOk(x) ? Math.round(x * 10) / 10 : null;
+    wsSend({ type: 'view_stats', sid: mode === 'webrtc' ? sid : mode === 'jpeg' ? 'jpeg' : 'shell', mode, channel: c.channel || null, path: c.path || null,
+      rtt_ms: r(c.rtt_ms), frame_ms: r(c.frame_ms), fps: r(c.fps), kbps: r(c.kbps), loss: r(c.loss), decode_ms: r(c.decode_ms),
+      decoder: c.decoder || null, hw_decode: c.hw_decode ?? null, codec: c.codec || null, width: c.width || null, height: c.height || null });
+  }
 }, 1000);
+
+// 活动会话（系统管理员、域所有者/管理员）：谁在连哪台设备、双方 IP 与连接质量
+async function renderLiveSessions() {
+  const box = $('#liveSessions');
+  if (!box || !['system', 'owner', 'admin'].includes(me.role)) return;
+  let list;
+  try { const r = await fetch('/api/sessions'); if (!r.ok) return; list = await r.json(); } catch { return; }
+  box.classList.add('card', 'sec');
+  box.hidden = !list.length;
+  if (!list.length) return;
+  const dur = s => s < 60 ? s + ' 秒' : s < 3600 ? Math.floor(s / 60) + ' 分' : Math.floor(s / 3600) + ' 小时 ' + Math.floor(s % 3600 / 60) + ' 分';
+  const MODE = { webrtc: '远程桌面', jpeg: '远程桌面（JPEG）', shell: '远程终端' };
+  box.innerHTML = `<h2><span class="live-dot"></span>活动会话（${list.length}）</h2><div class="tbl-wrap"><table>
+    <tr><th>设备</th>${me.role === 'system' ? '<th>域</th>' : ''}<th>控制者</th><th>控制端 IP</th><th>被控端 IP</th><th>类型</th><th>通道</th><th>网络延时</th><th>帧率</th><th>带宽</th><th>丢包</th><th>时长</th></tr>
+    ${list.map(x => { const s = x.stats || {}; return `<tr><td><b>${esc(x.device_name || x.device_id)}</b></td>${me.role === 'system' ? `<td>${esc(x.domain || '—')}</td>` : ''}
+      <td>${esc(x.user || '—')}</td><td>${esc(x.viewer_ip || '—')}</td><td>${esc(x.agent_ip || '—')}</td><td>${esc(MODE[s.mode] || '—')}</td><td>${esc(s.channel || '—')}</td>
+      <td>${nOk(s.rtt_ms) ? `<span class="sig q${quality(s.rtt_ms)}"><i></i><i></i><i></i><i></i></span>${Math.round(s.rtt_ms)} ms` : '—'}</td>
+      <td>${nOk(s.fps) && s.mode !== 'shell' ? Math.round(s.fps) : '—'}</td><td>${s.mode !== 'shell' ? fmtKbps(s.kbps) || '—' : '—'}</td><td>${nOk(s.loss) ? s.loss.toFixed(1) + '%' : '—'}</td><td>${dur(x.secs)}</td></tr>`; }).join('')}
+  </table></div>`;
+}
 
 // ---------- 身份与域管理 ----------
 async function api(path, body) {

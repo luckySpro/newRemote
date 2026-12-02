@@ -37,6 +37,25 @@ const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} 
   } catch (e) { check('WebRTC 画面', false, 'mode=' + await page.evaluate(() => mode)); }
   const devs2 = await (await page.request.get(base + '/api/devices')).json();
   check('查看人数', devs2[0].viewers === 1);
+  // 远程状态面板：getStats + Agent 上报 + 服务端 session_info；活动会话接口；Agent 本机状态页
+  try {
+    await page.click('#netBtn');
+    await waitFor(async () => /\d+ ms/.test(await page.textContent('#netPanel .nh')) && /丢包率\d/.test(await page.textContent('#netPanel')) && (await page.textContent('#netPanel')).includes('测试图案'), 12000);
+    const txt = await page.textContent('#netPanel');
+    check('状态面板', /帧率\d+ fps/.test(txt) && /丢包率\d+\.\d%/.test(txt) && txt.includes('P2P 直连') && txt.includes('软编（OpenH264）'), txt.replace(/\s+/g, ' ').slice(0, 160));
+    if (process.env.E2E_SERVER !== 'go') {
+      check('状态面板 IP', /被控端 IP127\.0\.0\.1/.test(txt) && /控制端 IP127\.0\.0\.1/.test(txt));
+      await waitFor(async () => { const l = await (await page.request.get(base + '/api/sessions')).json(); return l.length === 1 && l[0].stats && l[0].stats.mode === 'webrtc'; });
+      const ss = await (await page.request.get(base + '/api/sessions')).json();
+      check('活动会话接口', ss[0].device_id === 'test1' && ss[0].user === 'admin' && ss[0].viewer_ip === '127.0.0.1' && ss[0].stats.fps > 0, JSON.stringify(ss[0]).slice(0, 200));
+    }
+    const st = await (await page.request.get(`http://127.0.0.1:${process.env.STATUS_PORT || 47811}/status.json`)).json();
+    check('Agent 本机状态页', st.online && st.streams.length === 1 && st.streams[0].agent.fps > 0 && st.info.capture === '测试图案' && (process.env.E2E_SERVER === 'go' || st.viewers.length === 1),
+      `viewers=${st.viewers.length} fps=${st.streams[0] && st.streams[0].agent.fps}`);
+    if (process.env.SHOTS) {
+      await page.screenshot({ path: process.env.SHOTS + '/session-panel.png' });
+    }
+  } catch (e) { check('状态面板', false, String(e).split('\n')[0]); }
   // JPEG 兜底：先断开并等服务端处理完（否则旧查看者离开触发的 stop 可能晚于新的 start）
   await page.click('#close');
   await waitFor(async () => (await (await page.request.get(base + '/api/devices')).json())[0].viewers === 0);

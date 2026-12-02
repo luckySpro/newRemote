@@ -3,6 +3,7 @@
 //!   rdesk-agent install --server ... --token ...   安装为开机自启服务
 //!   rdesk-agent uninstall                          卸载服务
 //!   rdesk-agent console [--server ...]             打开管理控制台（远程管理其它设备）
+//!   rdesk-agent status                             查看本机实时远程状态
 //!
 //! 能力：远程桌面（有桌面时，WebRTC/H.264，JPEG 兜底）、远程 Shell（所有平台，含无桌面服务器）。
 
@@ -18,6 +19,10 @@ mod server;
 mod service;
 #[cfg(feature = "agent")]
 mod shell;
+#[cfg(feature = "agent")]
+mod stats;
+#[cfg(feature = "agent")]
+mod status;
 #[cfg(feature = "agent")]
 mod webrtc;
 

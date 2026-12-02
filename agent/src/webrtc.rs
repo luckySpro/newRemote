@@ -21,6 +21,7 @@ use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
 use crate::capture;
+use crate::stats::StreamStats;
 
 const MAX_WIDTH: u32 = 1920;
 
@@ -29,6 +30,8 @@ pub struct Params {
     pub bitrate_kbps: u32,
     /// 服务端内置 STUN 地址，用于获取本机的公网映射地址（srflx 候选）
     pub stun: Option<SocketAddr>,
+    /// 本路推流的统计（编码耗时、帧率、码率、RTT、丢包），由会话循环每秒汇总上报
+    pub stats: Arc<StreamStats>,
 }
 
 /// 发一个 STUN Binding 请求，返回 XOR-MAPPED-ADDRESS（即 NAT 后的公网地址）。
@@ -98,7 +101,8 @@ fn host_ips() -> Vec<IpAddr> {
 /// 处理一个 offer：返回 answer，并在后台线程推流，直到 stop 或连接断开。
 pub fn start(offer_json: &serde_json::Value, params: Params, stop: Arc<AtomicBool>) -> anyhow::Result<SdpAnswer> {
     let offer: SdpOffer = serde_json::from_value(offer_json.clone()).context("解析 SDP offer 失败")?;
-    let mut rtc = Rtc::builder().build(Instant::now());
+    // 每秒产出一次 PeerStats/MediaEgressStats（RTT、丢包、选中的候选对），供状态面板使用
+    let mut rtc = Rtc::builder().set_stats_interval(Some(Duration::from_secs(1))).build(Instant::now());
 
     // 每个网卡一个 UDP socket，各自作为 host 候选
     let mut sockets = Vec::new();
@@ -141,6 +145,7 @@ pub fn start(offer_json: &serde_json::Value, params: Params, stop: Arc<AtomicBoo
     // 编码线程：采集 → 缩放 → H.264（Annex-B）
     let (frame_tx, frame_rx) = mpsc::sync_channel::<(Instant, Vec<u8>)>(2);
     let force_idr = Arc::new(AtomicBool::new(true));
+    let stats = params.stats.clone();
     {
         let (stop, force_idr) = (stop.clone(), force_idr.clone());
         thread::spawn(move || {
@@ -152,10 +157,11 @@ pub fn start(offer_json: &serde_json::Value, params: Params, stop: Arc<AtomicBoo
     }
 
     thread::spawn(move || {
-        if let Err(e) = rtc_loop(rtc, sockets, frame_rx, force_idr, stop.clone()) {
+        if let Err(e) = rtc_loop(rtc, sockets, frame_rx, force_idr, stop.clone(), &stats) {
             eprintln!("WebRTC 会话错误：{e:#}");
         }
         stop.store(true, Ordering::Relaxed);
+        stats.set_connected(false);
         println!("WebRTC 会话结束");
     });
     Ok(answer)
@@ -205,8 +211,10 @@ fn encode_loop(
         if force_idr.swap(false, Ordering::Relaxed) {
             enc.force_intra_frame();
         }
+        let t_enc = Instant::now();
         let bits = enc.encode(&yuv)?.to_vec();
         if !bits.is_empty() {
+            p.stats.frame(bits.len(), t_enc - t0, t_enc.elapsed(), w, h);
             match tx.try_send((Instant::now(), bits)) {
                 Err(mpsc::TrySendError::Disconnected(_)) => break,
                 Err(mpsc::TrySendError::Full(_)) => force_idr.store(true, Ordering::Relaxed), // 丢帧后补关键帧
@@ -249,6 +257,7 @@ fn rtc_loop(
     frames: mpsc::Receiver<(Instant, Vec<u8>)>,
     force_idr: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    stats: &StreamStats,
 ) -> anyhow::Result<()> {
     let locals: Vec<SocketAddr> = sockets.iter().map(|s| s.local_addr()).collect::<Result<_, _>>()?;
     let mut buf = vec![0u8; 2000];
@@ -279,6 +288,7 @@ fn rtc_loop(
                     Event::IceConnectionStateChange(IceConnectionState::Disconnected) => return Ok(()),
                     Event::Connected => {
                         connected = true;
+                        stats.set_connected(true);
                         println!("WebRTC 已连接");
                     }
                     Event::MediaAdded(m) if m.kind == MediaKind::Video => {
@@ -289,6 +299,13 @@ fn rtc_loop(
                         }
                     }
                     Event::KeyframeRequest(_) => force_idr.store(true, Ordering::Relaxed),
+                    Event::PeerStats(s) => {
+                        let pair = s.selected_candidate_pair.as_ref();
+                        let rtt = s.rtt.or_else(|| pair.and_then(|p| p.current_round_trip_time));
+                        stats.net(rtt, s.egress_loss_fraction, pair.map(|p| p.local.addr), pair.map(|p| p.remote.addr));
+                    }
+                    // 接收端报告（RR）里的丢包率、RTT 比 PeerStats 的估计更准
+                    Event::MediaEgressStats(s) => stats.net(s.rtt, s.loss, None, None),
                     _ => {}
                 },
             }
