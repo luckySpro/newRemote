@@ -14,6 +14,8 @@ mod capture;
 #[cfg(feature = "agent")]
 mod clipboard;
 #[cfg(feature = "agent")]
+mod files;
+#[cfg(feature = "agent")]
 mod input;
 #[cfg(feature = "agent")]
 mod notify;

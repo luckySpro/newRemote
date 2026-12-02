@@ -230,7 +230,29 @@
   #liveSessions .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 0 3px var(--ok-soft); }
   #liveSessions td { font-variant-numeric: tabular-nums; white-space: nowrap; }
   #liveSessions .sig { vertical-align: -2px; margin-right: 4px; }
+  #dispSel { appearance: none; -webkit-appearance: none; padding-right: 10px; max-width: 180px; cursor: pointer; }
   /* 剪贴板与文本输入面板 */
+  #filePanel { position: absolute; top: 56px; right: 12px; z-index: 26; width: 420px; max-width: calc(100vw - 24px); max-height: calc(100% - 68px); display: flex; flex-direction: column;
+    background: #fff; color: var(--text); border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,.35); font-size: 13px; }
+  #filePanel[hidden] { display: none; }
+  #filePanel .nh { display: flex; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 15px; font-weight: 600; }
+  #filePanel .nh .x { margin-left: auto; border: 0; background: none; color: var(--faint); cursor: pointer; padding: 4px; border-radius: 6px; display: grid; }
+  #filePanel .nh .x svg { width: 16px; height: 16px; }
+  #filePanel .bar2 { display: flex; gap: 6px; padding: 8px 12px; border-bottom: 1px solid #eef0f4; }
+  #filePanel .bar2 input { flex: 1; min-width: 0; font: inherit; font-size: 12px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; }
+  #filePanel button.s { border: 1px solid var(--line); background: #f7f8fa; color: var(--text); border-radius: 7px; padding: 4px 9px; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  #filePanel button.s:hover { background: #eef1f6; } #filePanel button.s.pri { background: var(--accent, #2563eb); color: #fff; border-color: transparent; }
+  #fsList { overflow-y: auto; min-height: 120px; max-height: 340px; flex: 1; }
+  #fsList .it { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-bottom: 1px solid #f3f4f7; }
+  #fsList .it.d { cursor: pointer; } #fsList .it:hover { background: #f7f8fa; }
+  #fsList .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #fsList .sz { color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+  #fsList .na, #xfers .na { color: var(--faint); padding: 14px; }
+  #xfers { border-top: 1px solid var(--line); max-height: 160px; overflow-y: auto; }
+  #xfers .x1 { padding: 6px 14px; display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; font-size: 12px; }
+  #xfers .pb { grid-column: 1 / -1; height: 4px; background: #eef0f4; border-radius: 2px; overflow: hidden; } #xfers .pb i { display: block; height: 100%; background: #2563eb; }
+  #xfers .err { color: #dc2626; } #xfers .ok { color: #16a34a; }
+  #stage.drop { outline: 3px dashed #60a5fa; outline-offset: -8px; }
   #clipPanel { position: absolute; top: 56px; right: 12px; z-index: 26; width: 340px; max-width: calc(100vw - 24px); max-height: calc(100% - 68px); overflow-y: auto;
     background: #fff; color: var(--text); border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,.35); font-size: 13px; }
   #clipPanel .nh { display: flex; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 15px; font-weight: 600; }
@@ -264,6 +286,8 @@
   <symbol id="i-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
   <symbol id="i-kbd" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M7 15h10"/></symbol>
   <symbol id="i-clip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></symbol>
   <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-9 4 18 3-9h4"/></symbol>
   <symbol id="i-dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
@@ -360,6 +384,8 @@
     <span id="title">未连接</span><span id="mode" hidden></span><span id="stat"></span>
     <span class="spacer"></span>
     <button class="btn" id="netBtn" hidden title="连接信息"><span class="sig" id="netBars"><i></i><i></i><i></i><i></i></span><span class="rt" id="netRtt">—</span></button>
+    <select class="btn" id="dispSel" hidden title="切换显示器"></select>
+    <button class="btn" id="fileBtn" hidden title="文件传输"><svg><use href="#i-folder"/></svg><span class="lbl">文件</span></button>
     <button class="btn" id="clipBtn" hidden title="剪贴板、输入文字、组合键"><svg><use href="#i-clip"/></svg><span class="lbl">剪贴板</span></button>
     <button class="btn" id="kbd" hidden title="弹出键盘"><svg><use href="#i-kbd"/></svg><span class="lbl">键盘</span></button>
     <button class="btn" id="zoomreset" hidden>1:1</button>
@@ -368,6 +394,17 @@
   </div>
   <input id="kin" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="position:fixed;left:-1000px;top:0;opacity:0;width:1px;height:1px">
   <div id="netPanel" hidden></div>
+  <div id="filePanel" hidden>
+    <div class="nh">文件传输<button class="x" id="fileX" title="关闭"><svg><use href="#i-x"/></svg></button></div>
+    <div class="bar2">
+      <button class="s" id="fsUp" title="上一级">↑</button><button class="s" id="fsHome" title="主目录">⌂</button>
+      <input id="fsPath" spellcheck="false" placeholder="远端路径，回车打开">
+      <button class="s pri" id="fsUpBtn" title="上传本机文件到当前远端目录（也可以把文件拖到画面上）">上传</button>
+      <input type="file" id="fsFile" multiple hidden>
+    </div>
+    <div id="fsList"><div class="na">读取中…</div></div>
+    <div id="xfers" hidden></div>
+  </div>
   <div id="clipPanel" hidden>
     <div class="nh">剪贴板与输入<button class="x" id="clipX" title="关闭"><svg><use href="#i-x"/></svg></button></div>
     <section>
@@ -743,6 +780,7 @@ function connect(id, name, kind = 'desktop', domain = '') {
   $('#title').textContent = name || id;
   ws.onopen = () => {
     $('#close').hidden = false;
+    $('#fileBtn').hidden = false;
     if (kind === 'shell') { $('#kbd').hidden = true; $('#clipBtn').hidden = true; return startShell(); }
     $('#clipBtn').hidden = false;
     $('#kbd').hidden = !isTouch;
@@ -755,6 +793,8 @@ function connect(id, name, kind = 'desktop', domain = '') {
       if (liveOnMessage(m)) return;
       if (m.type === 'error') alert(m.msg);
       else if (m.type === 'clipboard') onRemoteClipboard(m.text);
+      else if (m.type === 'displays') onDisplays(m);
+      else if (onFileMsg(m)) {}
       // 被控端策略为“需确认”：等待对方点允许；允许后重新发起连接
       else if (m.type === 'access_pending') {
         if (curDev.kind === 'shell') { term && term.write('\r\n\x1b[90m[' + (m.msg || '等待对方确认…') + ']\x1b[0m\r\n'); return; }
@@ -797,7 +837,7 @@ function connect(id, name, kind = 'desktop', domain = '') {
   ws.onclose = () => {
     if (ws !== sock) return;   // 已主动断开或已换到别的设备
     $('#title').textContent = (name || id) + '（已断开）';
-    $('#close').hidden = true; $('#kbd').hidden = true; $('#clipBtn').hidden = true; $('#clipPanel').hidden = true;
+    $('#close').hidden = true; $('#kbd').hidden = true; $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true; $('#fileBtn').hidden = true; $('#filePanel').hidden = true; resetFiles();
     if (mode !== 'shell') { setMode(''); $('#emptyTxt').textContent = kickMsg || '连接已断开'; $('#empty').querySelector('.spin').hidden = true; }
     if (kickMsg) hint(kickMsg);
   };
@@ -810,7 +850,7 @@ function startDesktop() {
 function disconnect() {
   if (mode === 'webrtc' || mode === 'jpeg') wsSend({ type: 'release_all' });
   stopShell();
-  $('#clipBtn').hidden = true; $('#clipPanel').hidden = true;
+  $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true; $('#fileBtn').hidden = true; $('#filePanel').hidden = true; resetFiles();
   clearTimeout(fallbackTimer);
   if (pc) { pc.close(); pc = null; }
   if (ws) { const w = ws; ws = null; w.close(); }
@@ -988,10 +1028,140 @@ kin.addEventListener('keydown', e => {
   if (special.includes(e.key)) { e.preventDefault(); tapKey(e.key); }
 });
 
+// ===== 文件传输 =====
+// 远端文件浏览、上传（分块 + 确认流控）、下载（收齐后在浏览器里保存）
+const FCHUNK = 192 * 1024, FWINDOW = 4;
+const fsv = { path: '', parent: null, sep: '/', rid: '' };
+const xfers = new Map();
+const fmtSize = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1073741824).toFixed(2) + ' GB';
+const rnd = () => Math.random().toString(36).slice(2, 10);
+function fsList(path) { fsv.rid = rnd(); wsSend({ type: 'fs_list', rid: fsv.rid, path }); }
+function fsJoin(name) { return fsv.path + (fsv.path.endsWith(fsv.sep) ? '' : fsv.sep) + name; }
+$('#fileBtn').onclick = () => { clipPanel.hidden = true; const p = $('#filePanel'); p.hidden = !p.hidden; if (!p.hidden) fsList(fsv.path); };
+$('#fileX').onclick = () => { $('#filePanel').hidden = true; };
+$('#fsUp').onclick = () => fsv.parent && fsList(fsv.parent);
+$('#fsHome').onclick = () => fsList('');
+$('#fsPath').onkeydown = e => { if (e.key === 'Enter') fsList(e.target.value); e.stopPropagation(); };
+$('#fsUpBtn').onclick = () => $('#fsFile').click();
+$('#fsFile').onchange = e => { for (const f of e.target.files) upload(f); e.target.value = ''; };
+$('#fsList').onclick = e => {
+  const it = e.target.closest('.it'); if (!it) return;
+  if (it.dataset.dir) fsList(fsJoin(it.dataset.dir));
+  else if (e.target.closest('button')) download(fsJoin(it.dataset.file), it.dataset.file);
+};
+// 把本机文件拖到画面上 = 上传到远端当前目录（未打开过文件面板时为远端的“下载”文件夹）
+const stage = $('#stage');
+stage.addEventListener('dragover', e => { if (ws && e.dataTransfer.types.includes('Files')) { e.preventDefault(); stage.classList.add('drop'); } });
+stage.addEventListener('dragleave', () => stage.classList.remove('drop'));
+stage.addEventListener('drop', e => {
+  stage.classList.remove('drop');
+  if (!ws || !e.dataTransfer.files.length) return;
+  e.preventDefault();
+  for (const f of e.dataTransfer.files) upload(f);
+  $('#filePanel').hidden = false; clipPanel.hidden = true;
+});
+function upload(file) {
+  const x = { fid: rnd(), up: true, name: file.name, size: file.size, file, sent: 0, acked: 0, started: false, busy: false, state: '等待' };
+  xfers.set(x.fid, x);
+  wsSend({ type: 'file_put', fid: x.fid, name: file.name, size: file.size, dir: fsv.path });
+  renderXfers();
+}
+function download(path, name) {
+  const x = { fid: rnd(), up: false, name, size: 0, got: 0, parts: [], state: '等待' };
+  xfers.set(x.fid, x);
+  wsSend({ type: 'file_get', fid: x.fid, path });
+  renderXfers();
+}
+function b64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+async function pump(x) {
+  if (x.busy) return;
+  x.busy = true;
+  try {
+    while (x.sent < x.size && x.sent - x.acked < FWINDOW * FCHUNK && xfers.get(x.fid) === x && ws) {
+      const off = x.sent, buf = new Uint8Array(await x.file.slice(off, off + FCHUNK).arrayBuffer());
+      x.sent += buf.length;
+      wsSend({ type: 'file_chunk', fid: x.fid, off, data: b64(buf) });
+    }
+  } finally { x.busy = false; }
+}
+function onFileMsg(m) {
+  if (m.type === 'fs_list') {
+    if (m.rid !== fsv.rid) return true;
+    if (m.error) { $('#fsList').innerHTML = `<div class="na">${esc(m.error)}</div>`; return true; }
+    Object.assign(fsv, { path: m.path, parent: m.parent, sep: m.sep || '/' });
+    $('#fsPath').value = m.path;
+    $('#fsList').innerHTML = m.entries.length ? m.entries.map(e => e.dir
+      ? `<div class="it d" data-dir="${esc(e.name)}">${icon('folder')}<span class="nm">${esc(e.name)}</span></div>`
+      : `<div class="it" data-file="${esc(e.name)}">${icon('file')}<span class="nm" title="${esc(e.name)}">${esc(e.name)}</span><span class="sz">${fmtSize(e.size)}</span><button class="s">下载</button></div>`).join('')
+      : '<div class="na">空文件夹</div>';
+    return true;
+  }
+  const x = m.fid && xfers.get(m.fid);
+  if (!m.type.startsWith('file_')) return false;
+  if (!x) return true;   // 其他控制端的传输
+  if (m.type === 'file_ack' && x.up) {
+    x.acked = Math.max(x.acked, m.off | 0);
+    if (!x.started) { x.started = true; x.dest = m.path; }
+    x.state = '上传中';
+    if (x.acked >= x.size) wsSend({ type: 'file_end', fid: x.fid }); else pump(x);
+  } else if (m.type === 'file_done') {
+    x.state = 'done'; x.dest = m.path; x.file = null;
+    if (!$('#filePanel').hidden) fsList(fsv.path);
+  } else if (m.type === 'file_meta') {
+    x.size = m.size; x.name = m.name || x.name; x.state = '下载中';
+  } else if (m.type === 'file_data') {
+    const bin = b64dec(m.data || '');
+    if (bin.length) x.parts.push(bin);
+    x.got += bin.length;
+    wsSend({ type: 'file_ack', fid: x.fid, off: x.got });
+    if (m.eof) {
+      const url = URL.createObjectURL(new Blob(x.parts));
+      const a = document.createElement('a'); a.href = url; a.download = x.name; a.hidden = true; document.body.appendChild(a); a.click(); setTimeout(() => a.remove(), 1000);
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      x.parts = []; x.state = 'done';
+    }
+  } else if (m.type === 'file_error') { x.state = 'error'; x.err = m.msg; x.parts = []; x.file = null; }
+  renderXfers();
+  return true;
+}
+function renderXfers() {
+  const box = $('#xfers');
+  box.hidden = !xfers.size;
+  box.innerHTML = [...xfers.values()].reverse().map(x => {
+    const done = x.up ? x.acked : x.got, pct = x.size ? Math.min(100, done * 100 / x.size) : (x.state === 'done' ? 100 : 0);
+    const st = x.state === 'done' ? `<span class="ok">完成</span>` : x.state === 'error' ? `<span class="err" title="${esc(x.err)}">失败</span>` : `${pct.toFixed(0)}%`;
+    return `<div class="x1" data-fid="${x.fid}"><span class="nm">${x.up ? '↑' : '↓'} ${esc(x.name)} <span class="sz">${fmtSize(x.size)}</span></span><span>${st}</span>
+      <div class="pb"><i style="width:${pct}%"></i></div>${x.state === 'done' && x.up && x.dest ? `<span class="sz" style="grid-column:1/-1">已保存到 ${esc(x.dest)}</span>` : ''}${x.state === 'error' ? `<span class="err" style="grid-column:1/-1">${esc(x.err)}</span>` : ''}</div>`;
+  }).join('');
+}
+function resetFiles() {
+  for (const x of xfers.values()) if (x.state !== 'done' && x.state !== 'error') wsSend({ type: 'file_cancel', fid: x.fid });
+  xfers.clear(); renderXfers();
+  Object.assign(fsv, { path: '', parent: null, rid: '' });
+}
+
+// ===== 多显示器 =====
+// Agent 在画面开始时发来显示器列表；多于一块时显示切换下拉框
+let displays = { list: [], cur: 0 };
+function onDisplays(m) {
+  if (!Array.isArray(m.list)) return;
+  displays = { list: m.list, cur: m.cur | 0 };
+  const sel = $('#dispSel');
+  sel.innerHTML = m.list.map((d, i) => `<option value="${i}">${i + 1}. ${esc(d.name)}${d.primary ? '（主）' : ''} ${d.w}×${d.h}</option>`).join('');
+  sel.value = String(displays.cur);
+  sel.hidden = m.list.length < 2 || mode === 'shell';
+}
+$('#dispSel').onchange = e => {
+  wsSend({ type: 'select_display', index: Number(e.target.value) });
+  wsSend({ type: 'release_all' });
+  (mode === 'jpeg' ? cv : vid).focus();
+  hint('已切换到显示器 ' + (Number(e.target.value) + 1));
+};
+
 // ===== 剪贴板、文字输入、组合键 =====
 let remoteClip = '';
 const clipPanel = $('#clipPanel');
-$('#clipBtn').onclick = () => { clipPanel.hidden = !clipPanel.hidden; $('#clipBtn').classList.remove('dot'); if (!clipPanel.hidden) $('#clipText').focus(); };
+$('#clipBtn').onclick = () => { $('#filePanel').hidden = true; clipPanel.hidden = !clipPanel.hidden; $('#clipBtn').classList.remove('dot'); if (!clipPanel.hidden) $('#clipText').focus(); };
 $('#clipX').onclick = () => { clipPanel.hidden = true; (mode === 'jpeg' ? cv : vid).focus(); };
 const clipVal = () => $('#clipText').value;
 $('#clipType').onclick = () => { if (clipVal()) { wsSend({ type: 'type_text', text: clipVal() }); hint('已输入到远端'); } };

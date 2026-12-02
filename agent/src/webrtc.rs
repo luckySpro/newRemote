@@ -182,9 +182,18 @@ fn encode_loop(
     let mut cap = capture::open()?;
     let interval = Duration::from_millis(1000 / p.fps.max(1) as u64);
     let mut size: Option<(u32, u32)> = None;
+    let mut cur = capture::selected();
 
     while !stop.load(Ordering::Relaxed) {
         let t0 = Instant::now();
+        // 控制端切换了显示器：重新打开采集器（分辨率变化会触发关键帧）
+        if capture::selected() != cur {
+            cur = capture::selected();
+            match capture::open() {
+                Ok(c) => cap = c,
+                Err(e) => eprintln!("切换显示器失败：{e:#}"),
+            }
+        }
         let mut img = match cap.capture() {
             Ok(i) => i,
             Err(e) => {

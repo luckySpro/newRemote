@@ -34,7 +34,18 @@ async function typeKeys(page, text) {
   await page.click('button[data-k="desktop"]');
   await page.waitForFunction(() => jpegFrames >= 2, null, { timeout: 20000 });
   const cv = page.locator('#cv');
-  await cv.click({ position: { x: 300, y: 200 } });   // 点一下让 xterm 获得焦点
+  // 多显示器：收到两块显示器的列表，切到第 2 块（xterm 所在），画面换成该显示器
+  try {
+    await page.waitForFunction(() => displays.list.length === 2 && !document.getElementById('dispSel').hidden, null, { timeout: 8000 });
+    await page.selectOption('#dispSel', '1');
+    await page.waitForTimeout(1500);
+    const n0 = await page.evaluate(() => jpegFrames);
+    await page.waitForFunction(n => jpegFrames > n + 1, n0, { timeout: 8000 });
+    // 第 2 块显示器上是白底 xterm，第 1 块是黑色根窗口：取画面中心像素判断
+    const px = await page.evaluate(() => Array.from(ctx.getImageData(cv.width / 2, cv.height / 2, 1, 1).data));
+    check('多显示器切换', px[0] > 200 && px[1] > 200 && px[2] > 200 && (await page.evaluate(() => cv.width)) === 1280, JSON.stringify(px));
+  } catch (e) { check('多显示器切换', false, String(e).split('\n')[0]); }
+  await cv.click({ position: { x: 300, y: 200 } });   // 点一下（指针移到 xterm 上，键盘焦点跟随指针）
   await page.waitForTimeout(500);
 
   // 1) 物理键位：小写、Shift 组合（> _ "）、数字

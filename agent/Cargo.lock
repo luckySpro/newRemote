@@ -2253,6 +2253,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.24.0",
+ "windows 0.61.3",
  "x11rb",
  "xcap",
 ]
