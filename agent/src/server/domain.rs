@@ -283,29 +283,7 @@ impl DomainStore {
                 domains,
             })
             .map_err(std::io::Error::other)?;
-            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-                std::fs::create_dir_all(dir)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-                }
-            }
-            let tmp = path.with_extension("json.tmp");
-            {
-                let mut o = std::fs::OpenOptions::new();
-                o.write(true).create(true).truncate(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    o.mode(0o600);
-                }
-                use std::io::Write;
-                let mut f = o.open(&tmp)?;
-                f.write_all(&b)?;
-                f.sync_all()?;
-            }
-            std::fs::rename(&tmp, path)
+            super::util::write_private(path, &b)
         };
         write().map_err(|e| {
             eprintln!("保存域数据失败：{e}");

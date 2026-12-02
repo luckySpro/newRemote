@@ -214,6 +214,16 @@ pub async fn run(raw: &[String]) -> i32 {
         }
     };
     println!("域数据：{}（自助注册：{}）", cfg.data, cfg.allow_register);
+    // 设备登记表（数字设备 ID）与域数据放在同一目录
+    let dev_path = std::path::Path::new(&cfg.data).with_file_name("devices.json");
+    let hub = match hub::Hub::open(cfg.turn_port, Some(dev_path.clone())) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("读取设备数据 {} 失败：{e}", dev_path.display());
+            return 1;
+        }
+    };
+    println!("设备数据：{}", dev_path.display());
     let mut secret = [0u8; 32];
     getrandom::getrandom(&mut secret).expect("系统随机数不可用");
 
@@ -273,7 +283,7 @@ pub async fn run(raw: &[String]) -> i32 {
             store,
             cfg.allow_register,
         ),
-        hub: hub::Hub::new(cfg.turn_port),
+        hub,
         turn,
         cfg,
     });
@@ -371,17 +381,21 @@ fn can_manage(who: &auth::Identity, domain: &str) -> bool {
     who.is_system() || (who.domain == domain && matches!(who.role.as_str(), "owner" | "admin"))
 }
 
-/// 从列表移除离线设备。域成员只能操作本域设备（忽略传入的 domain）。
+/// 从列表移除离线设备（id 为数字设备 ID；兼容旧写法：域 + 机器 ID）。域成员只能操作本域设备。
 async fn api_device_remove(
     State(app): Shared,
     Extension(who): Extension<auth::Identity>,
     Json(req): Json<RemoveReq>,
 ) -> Response {
-    let domain = if who.is_system() {
+    let hint = if who.is_system() {
         req.domain
     } else {
         who.domain.clone()
     };
+    let Some(id) = app.hub.resolve(&who, &hint, &req.id) else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "设备不存在"}))).into_response();
+    };
+    let domain = app.hub.domain_of(&id).unwrap_or_default();
     if !can_manage(&who, &domain) {
         return (
             StatusCode::FORBIDDEN,
@@ -389,7 +403,7 @@ async fn api_device_remove(
         )
             .into_response();
     }
-    match app.hub.remove(&domain, &req.id) {
+    match app.hub.remove(&id) {
         Ok(()) => Json(serde_json::json!({"ok": true})).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
@@ -494,9 +508,11 @@ async fn ws_view(
     if !who.can_see(&domain) {
         return (StatusCode::FORBIDDEN, "forbidden").into_response();
     }
+    // 数字设备 ID 全局唯一，按设备所在域做权限检查；找不到或无权限 → 空 ID → device offline（不泄露设备是否存在）
+    let id = app.hub.resolve(&who, &domain, &id).unwrap_or_default();
     match ws {
         Ok(ws) => {
-            ws.on_upgrade(move |sock| async move { app.hub.handle_viewer(sock, domain, id, who.user.clone(), ip).await })
+            ws.on_upgrade(move |sock| async move { app.hub.handle_viewer(sock, id, who.user.clone(), ip).await })
         }
         Err(e) => e.into_response(),
     }

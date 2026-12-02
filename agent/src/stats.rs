@@ -171,7 +171,8 @@ pub fn agent_info(os_version: &str) -> Value {
 #[derive(Default)]
 pub struct Local {
     pub server: String,
-    pub id: String,
+    pub id: String,   // 服务器分配的数字设备 ID（未分配时为空）
+    pub host: String, // 机器 ID（默认主机名）
     pub name: String,
     pub desktop: bool,
     pub os_version: String,
@@ -192,6 +193,7 @@ impl Local {
         json!({
             "server": self.server,
             "id": self.id,
+            "host": self.host,
             "name": self.name,
             "desktop": self.desktop,
             "online": self.connected_since.is_some(),
