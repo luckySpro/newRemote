@@ -183,6 +183,8 @@ fn encode_loop(
     let interval = Duration::from_millis(1000 / p.fps.max(1) as u64);
     let mut size: Option<(u32, u32)> = None;
     let mut cur = capture::selected();
+    // 静止时每秒仍编码一帧（P 帧几乎为 0 字节），让浏览器统计与连接保持活跃
+    let mut still = capture::Still::new(Duration::from_secs(1));
 
     while !stop.load(Ordering::Relaxed) {
         let t0 = Instant::now();
@@ -202,6 +204,13 @@ fn encode_loop(
                 continue;
             }
         };
+        // 画面没变：跳过缩放与编码（需要关键帧时除外）
+        if still.skip(&img, force_idr.load(Ordering::Relaxed)) {
+            if let Some(rest) = still.interval(interval).checked_sub(t0.elapsed()) {
+                thread::sleep(rest);
+            }
+            continue;
+        }
         // Retina 等高分屏先缩放，软件编码才跟得上
         if img.width() > MAX_WIDTH {
             let h = img.height() * MAX_WIDTH / img.width();

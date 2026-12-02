@@ -44,7 +44,7 @@ fn parse_args(raw: &[String]) -> Config {
         id: host.clone(),
         id_explicit: false,
         name: host,
-        fps: 15,
+        fps: 30,
         quality: 60,
         bitrate_kbps: 2500,
         background: false,
@@ -67,7 +67,7 @@ fn parse_args(raw: &[String]) -> Config {
                 c.id_explicit = true;
             }
             "--name" => c.name = v,
-            "--fps" => c.fps = v.parse().unwrap_or(15).clamp(1, 60),
+            "--fps" => c.fps = v.parse().unwrap_or(30).clamp(1, 60),
             "--bitrate" => c.bitrate_kbps = v.parse().unwrap_or(2500).clamp(200, 20000),
             "--quality" => c.quality = v.parse().unwrap_or(60).clamp(10, 95),
             "--status-port" => c.status_port = v.parse().unwrap_or(status::DEFAULT_PORT),
@@ -170,8 +170,11 @@ fn spawn_capture(running: Arc<AtomicBool>, tx: mpsc::Sender<Vec<u8>>, fps: u32, 
                 return;
             }
         };
-        let interval = Duration::from_millis(1000 / fps as u64);
+        // JPEG 每帧都是完整图片，帧率上限 15，避免占满带宽
+        let interval = Duration::from_millis(1000 / fps.clamp(1, 15) as u64);
         let mut cur = capture::selected();
+        // 静止时不发；每 3 秒发一帧兜底，新控制端加入时立即发
+        let mut still = capture::Still::new(Duration::from_secs(3));
         while running.load(Ordering::Relaxed) {
             let t0 = Instant::now();
             // 控制端切换了显示器：重新打开采集器
@@ -183,6 +186,7 @@ fn spawn_capture(running: Arc<AtomicBool>, tx: mpsc::Sender<Vec<u8>>, fps: u32, 
                 }
             }
             match cap.capture() {
+                Ok(img) if still.skip(&img, capture::take_refresh()) => {}
                 Ok(img) => {
                     let t_enc = Instant::now();
                     let (w, h) = img.dimensions();
@@ -201,7 +205,7 @@ fn spawn_capture(running: Arc<AtomicBool>, tx: mpsc::Sender<Vec<u8>>, fps: u32, 
                     std::thread::sleep(Duration::from_secs(1));
                 }
             }
-            if let Some(rest) = interval.checked_sub(t0.elapsed()) {
+            if let Some(rest) = still.interval(interval).checked_sub(t0.elapsed()) {
                 std::thread::sleep(rest);
             }
         }
@@ -341,7 +345,7 @@ async fn session(
                         streams.push(Stream { sid: "jpeg".into(), stop: flag, stats: st });
                         let _ = out_tx.send(sync_display(input_tx));
                     }
-                    Some("start") if cfg.desktop => { let _ = out_tx.send(sync_display(input_tx)); }
+                    Some("start") if cfg.desktop => { capture::request_refresh(); let _ = out_tx.send(sync_display(input_tx)); }
                     // 多显示器：控制端选择要看的显示器（所有控制端共用同一选择）
                     Some("select_display") if cfg.desktop => {
                         let i = v["index"].as_u64().unwrap_or(0) as usize;
