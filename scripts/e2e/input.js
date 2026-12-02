@@ -94,6 +94,56 @@ async function typeKeys(page, text) {
   if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/input-5.png' });
   check('失焦后松开修饰键', k4.trim() === 'low', JSON.stringify(k4));
 
+  // 6) 鼠标：双击选词、拖动选择（xterm 选中即写入剪贴板，经剪贴板同步回到控制端验证）
+  const box = await cv.boundingBox();
+  const cell = { w: box.width / 160, h: box.height / 45 };          // xterm 160×45 字符，铺满第 2 块显示器左上
+  await typeKeys(page, 'clear'); await page.keyboard.press('Enter');
+  await typeKeys(page, 'echo alpha beta gamma'); await page.keyboard.press('Enter');
+  await page.waitForTimeout(1500);
+  const at = (col, row) => ({ x: box.x + (col + 0.5) * cell.w, y: box.y + (row + 0.5) * cell.h });
+  // 输出行是第 2 行（第 1 行是命令），beta 从第 7 列开始
+  let p = at(7, 1);
+  await page.mouse.move(p.x, p.y); await page.mouse.dblclick(p.x, p.y);
+  try { await page.waitForFunction(() => remoteClip === 'beta', null, { timeout: 6000 }); check('鼠标双击选词', true); }
+  catch { check('鼠标双击选词', false, JSON.stringify(await page.evaluate(() => remoteClip))); }
+  await page.waitForTimeout(800);   // 避开 xterm 的多击判定时间，否则下一次按下会算成三击（选整行）
+  // 拖到行尾之后：xterm 选到行末并去掉尾部空格，不依赖精确的字符宽度
+  const a = at(0, 1), b = at(40, 1);
+  await page.mouse.move(a.x, a.y); await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(a.x + (b.x - a.x) * i / 10, a.y, { steps: 1 });
+  await page.mouse.up();
+  try { await page.waitForFunction(() => (remoteClip || '').trim() === 'alpha beta gamma', null, { timeout: 6000 }); check('鼠标拖动选择', true); }
+  catch { check('鼠标拖动选择', false, JSON.stringify(await page.evaluate(() => remoteClip))); }
+
+  // 7) 右键、中键、滚轮：在 xterm 里运行鼠标事件记录器，检查远端收到的按钮编号与位置
+  await page.click('#clipBtn'); await page.fill('#clipText', `python3 ${process.env.E2E_DIR}/mouse.py ${T}/mouse.log`);
+  await page.click('#clipType'); await page.click('#clipX');
+  await cv.focus(); await page.keyboard.press('Enter');
+  await page.waitForTimeout(1500);
+  p = at(20, 10);
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.click(p.x, p.y, { button: 'right' });
+  const p2 = at(40, 20);
+  await page.mouse.click(p2.x, p2.y, { button: 'middle' });
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.wheel(0, -100); await page.waitForTimeout(200);
+  await page.mouse.wheel(0, 100); await page.waitForTimeout(200);
+  // 触控板式的细小滚动：累计满一格才发一次
+  for (let i = 0; i < 5; i++) { await page.mouse.wheel(0, 25); await page.waitForTimeout(50); }
+  await page.waitForTimeout(800);
+  await page.keyboard.press('KeyQ');
+  const ev = (await waitFile(`${T}/mouse.log`, '65;', 3000)).trim().split('\n').filter(Boolean);
+  const has = (btn, kind = 'M') => ev.some(l => l.startsWith(btn + ';') && l.endsWith(';' + kind));
+  const pos = ev.find(l => l.startsWith('2;')), pos2 = ev.find(l => l.startsWith('1;'));
+  check('鼠标右键', has(2) && has(2, 'm'), pos || JSON.stringify(ev));
+  // 位置：中键点在右键的两倍坐标处，远端收到的行列也应约为两倍（不依赖 xterm 的字符像素大小）
+  const rc = l => l.split(';').slice(1, 3).map(n => +n - 1);
+  const [c1, r1] = pos ? rc(pos) : [0, 0], [c2, r2] = pos2 ? rc(pos2) : [0, 0];
+  check('鼠标位置准确', c1 > 5 && Math.abs(2 * c1 - c2) <= 2 && Math.abs(2 * r1 - r2) <= 2, `右键 ${pos} 中键 ${pos2}`);
+  check('鼠标中键', has(1) && has(1, 'm'));
+  check('滚轮上/下', has(64) && has(65), ev.filter(l => /^6[45];/.test(l)).join(' '));
+  check('细小滚动累计', ev.filter(l => l.startsWith('65;')).length === 2, `下滚 ${ev.filter(l => l.startsWith('65;')).length} 次（应为 2）`);
+
   await browser.close();
   console.log(results.join('\n'));
   process.exit(results.some(r => r.startsWith('FAIL')) ? 1 : 0);

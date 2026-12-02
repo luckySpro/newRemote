@@ -15,7 +15,7 @@ DISPLAY=$D LANG=C.UTF-8 xterm -u8 -geometry 160x45+1280+0 -fa Monospace -fs 11 \
 sleep 1
 DISPLAY=$D RDESK_TEST_DISPLAYS="1280x720+0+0,1280x720+1280+0" RDESK_STATE="$T/agent-state.json" "$R/agent/target/debug/rdesk-agent" run --server ws://127.0.0.1:$P --token t --id xvfb --name 桌面测试 --status-port 47812 > "$T/agent.log" 2>&1 & A=$!
 sleep 2
-E2E_TMP="$T" node "$R/scripts/e2e/input.js" http://127.0.0.1:$P; rc=$?
+E2E_TMP="$T" E2E_DIR="$R/scripts/e2e" node "$R/scripts/e2e/input.js" http://127.0.0.1:$P; rc=$?
 kill $A $S $XT $X 2>/dev/null
 [ $rc -ne 0 ] && echo "日志：$T"
 exit $rc
