@@ -8,7 +8,7 @@
 | 决策 | 原因 |
 |---|---|
 | 自研，不 fork RustDesk / MeshCentral | RustDesk 为 AGPL，对企业客户交付需开源；MeshCentral 难单文件化、Mac 体验弱。开源项目**只参考思路，不复制代码** |
-| 服务端 Go，**零第三方依赖**，单二进制 | 单文件部署；WebSocket（`ws.go`）、STUN/TURN（`turn.go`）都是标准库自研 |
+| ~~服务端 Go，零第三方依赖~~ → **服务端改写为 Rust，与客户端合为一个二进制**（2026-12-02 Micky 拍板，见 `docs/rust-server/`） | 一个产品一种语言；客户端可兼任自建服务端/超级节点。Go 版在功能对齐前保留作对照；STUN/TURN 仍自研 |
 | 客户端 Rust，单二进制 | 屏幕采集/编码/输入贴近系统 API，无 GC 停顿 |
 | 传输 WebRTC（str0m）+ H.264（OpenH264 软编），JPEG over WebSocket 兜底 | 浏览器原生支持、P2P、省流量；屏幕内容编码静止时接近 0 kbps |
 | Linux 采集用 x11rb（纯 Rust X11），**不用 xcap 的 Linux 后端** | xcap 依赖 PipeWire 系统库，会破坏“单文件可运行” |
