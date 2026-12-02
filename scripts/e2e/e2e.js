@@ -77,9 +77,10 @@ const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} 
   await page.goto(base + '/?jpeg');
   await page.click('button[data-k="desktop"]');
   try {
-    await page.waitForFunction(() => frames >= 5, null, { timeout: 15000 });
-    check('JPEG 兜底帧', true, 'frames=' + await page.evaluate(() => frames));
-  } catch (e) { check('JPEG 兜底帧', false, 'frames=' + await page.evaluate(() => frames)); }
+    // frames 每秒被状态面板清零，用累计计数 jpegFrames
+    await page.waitForFunction(() => jpegFrames >= 5, null, { timeout: 15000 });
+    check('JPEG 兜底帧', true, 'frames=' + await page.evaluate(() => jpegFrames));
+  } catch (e) { check('JPEG 兜底帧', false, 'frames=' + await page.evaluate(() => jpegFrames)); }
   // TURN 中继（?relay 强制只用 relay 候选）
   if (process.env.RELAY) {
     await page.click('#close');
@@ -93,6 +94,15 @@ const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} 
       const st = await page.evaluate(async () => { for (const r of (await pc.getStats()).values()) if (r.type === 'local-candidate' && r.candidateType === 'relay') return 'relay'; return 'none'; });
       check('TURN 中继画面', await page.evaluate(() => mode) === 'webrtc' && st === 'relay', 'candidate=' + st);
     } catch (e) { check('TURN 中继画面', false, 'mode=' + await page.evaluate(() => mode)); }
+    // 走过 TURN 中继的 WebRTC 后再切 JPEG 兜底，仍应收到画面
+    await page.click('#close');
+    await waitFor(async () => (await (await page.request.get(base + '/api/devices')).json())[0].viewers === 0);
+    await page.goto(base + '/?jpeg&relay');
+    await page.click('button[data-k="desktop"]');
+    try {
+      await page.waitForFunction(() => jpegFrames >= 5, null, { timeout: 15000 });
+      check('中继后切 JPEG', true, 'frames=' + await page.evaluate(() => jpegFrames));
+    } catch (e) { check('中继后切 JPEG', false, 'frames=' + await page.evaluate(() => jpegFrames)); }
   }
   // 远程终端
   await page.goto(base + '/');
