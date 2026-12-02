@@ -21,7 +21,7 @@
 ## 目录
 
 ```
-server/            Go 服务端（设备中心、API、信令、STUN/TURN、登录）
+server/            Go 服务端（旧版，功能对齐期间保留作对照，阶段 6 删除；web/ 仍是网页源文件，Rust 服务端编译期内嵌它）
   main.go          Hub、/ws/agent、/ws/view、/api/*、命令行参数
   ws.go            标准库 WebSocket（RFC 6455）
   turn.go          STUN/TURN（RFC 5389/5766）：临时凭证、中继端口范围
@@ -29,14 +29,19 @@ server/            Go 服务端（设备中心、API、信令、STUN/TURN、登�
   domain.go        域（公司/团队）：注册、邀请码加入、角色、设备注册令牌，JSON 文件持久化（-data）
   domain_api.go    域相关 /api/*（register/join/domain/domains…）
   web/             内嵌管理后台：index.html（桌面/终端/触控/键盘）、login.html、vendor/xterm.js
-agent/             Rust 客户端
-  src/main.rs      子命令 run/install/uninstall/console/version、会话循环、能力探测
+agent/             Rust：一体化二进制 rdesk-agent（feature agent = 被控端，feature server = 服务端，默认两者都开）
+  src/main.rs      入口与分派：server 子命令或以 rdesk-server 命名 → 服务端；其余 → Agent；version
+  src/agent.rs     Agent 子命令 run/install/uninstall/console、会话循环、能力探测
+  src/server/      Rust 服务端（与 Go 版参数、接口、数据文件兼容）：mod.rs 参数与路由、hub.rs 转发、auth.rs 会话、
+                   domain.rs/domain_api.rs 域、turn.rs STUN/TURN、tls.rs HTTPS、web.rs 内嵌网页、http_tests.rs 接口测试
   src/webrtc.rs    str0m 会话、多网卡 host 候选、STUN srflx、OpenH264 编码线程
   src/capture/     采集：Win/Mac=xcap，Linux=x11rb；无桌面→仅 Shell；RDESK_TEST_PATTERN=1 测试图案
   src/input/       键鼠：enigo（Linux 走 x11rb+XTest）
   src/shell.rs     portable-pty 远程终端
   src/service.rs   开机自启：Linux systemd（root=系统服务/普通用户=用户服务）、macOS LaunchAgent、Windows 登录计划任务
-.github/workflows/build.yml   CI：服务端 5 平台、客户端 win-x64/linux-x64,arm64/mac-arm64,x64；v* 标签发 Release
+.github/workflows/build.yml   CI：Rust 瘦服务端 rdesk-server-* 与一体化客户端 rdesk-agent-* 各 5 平台，旧 Go 服务端 rdesk-server-go-*；v* 标签发 Release
+scripts/e2e/       Playwright 端到端对照测试：run.sh rust|go（RELAY=1 中继、TLS=1 HTTPS、SERVER_BIN 指定瘦服务端）
+docs/rust-server/  服务端 Rust 化的计划、决策、进度
 *.command          macOS 双击脚本：run（本地全套）、run-cloud（本机 Agent 连云端）、build、deploy（SSH 部署）
 ```
 
@@ -70,10 +75,11 @@ CI 全平台编译通过（服务端 5 平台 + 客户端 win-x64/linux-x64,arm6
 
 ## 开发约定
 
-- 服务端保持**零第三方依赖**（`go.mod` 无 require）；需要库时先评估能否标准库实现
-- 改动后：`cd server && go vet ./... && go build`；`cd agent && cargo build --release`
-- 端到端测试：本地起服务端 + Agent（可用 `RDESK_TEST_PATTERN=1` 或 Xvfb），用 Playwright + Chrome 无头验证（`?relay` 强制中继、`?jpeg` 强制兜底）
-- 管理后台网页内嵌进服务端二进制：改了 `server/web/` 必须重新编译服务端
+- Rust 服务端依赖原则：单文件、无系统库依赖，只用少量成熟 crate；STUN/TURN 等协议仍自研。服务端新功能写在 `agent/src/server/`，不再改 Go 版
+- 改动后：`cd agent && cargo build && cargo test`；瘦服务端：`cargo build --release --no-default-features --features server --target-dir target/server`
+- 不要对整个 agent crate 跑 `cargo fmt`（会改动大量既有文件）；只格式化自己改的文件
+- 端到端测试：`scripts/e2e/run.sh rust`（同一套用例可对 `go` 跑做对照）；手工测试可用 `RDESK_TEST_PATTERN=1` 或 Xvfb，`?relay` 强制中继、`?jpeg` 强制兜底
+- 管理后台网页（`server/web/`）编译期内嵌进 Rust 二进制：改了网页必须重新编译
 - **不要提交**：`logs/`（含云端凭证）、`deploy/`、`*.pem`、构建产物（见 `.gitignore`）
-- 服务端启动参数：`-agent-token(可空) -admin-pass -public-ip -turn-port(3478) -relay-ports(49160-49200) -data(域数据) -allow-register -no-auth(仅测试)`；云防火墙放行 TCP 8080、UDP 3478、UDP 49160-49200
-- 服务端测试：`cd server && go test ./...`（`domain_test.go` 含 HTTP 端到端：注册→接入设备→域隔离→邀请→移除）
+- 服务端启动：`rdesk-agent server [参数]`（或把瘦服务端命名为 rdesk-server 直接运行），参数：`-agent-token(可空) -admin-pass -public-ip -turn-port(3478) -relay-ports(49160-49200) -data(域数据) -allow-register -no-auth(仅测试)`；云防火墙放行 TCP 8080、UDP 3478、UDP 49160-49200
+- 服务端测试：`cd agent && cargo test server::`（含从 Go 版 domain_test.go 移植的 HTTP 端到端用例）；Go 版 `cd server && go test ./...` 仍保留到阶段 6
