@@ -52,11 +52,13 @@ agent/             Rust 客户端
 - 云端（AWS 美东 Debian x86_64）部署服务端；手机 5G 经 TURN 中继访问 Mac，15fps
 - Linux（Xvfb）桌面采集 + WebRTC；无桌面 Linux 远程终端；手机触控手势（无头浏览器模拟）
 
-**未验证**：Windows Agent（等 CI 首次编译）、macOS 上新版 service/x11rb 改动的编译、`install` 子命令（需真实 systemd/launchd/Windows）、Safari/Firefox 与复杂 NAT 下的自研 TURN。
+CI 全平台编译通过（服务端 5 平台 + 客户端 win-x64/linux-x64,arm64/mac-arm64,x64），Windows Agent 冒烟测试 `version` 通过。
+
+**未验证**：Windows Agent 真机运行（采集/键鼠/WebRTC）、`install` 子命令（需真实 systemd/launchd/Windows）、Safari/Firefox 与复杂 NAT 下的自研 TURN。
 
 ## 路线图（按顺序）
 
-1. ⏳ CI 全平台编译通过，修 Windows 编译问题
+1. ✅ CI 全平台编译通过，修 Windows 编译问题（下一步：Windows 真机验证）
 2. 账号与设备身份：账号根密钥（助记词/Passkey 备份）+ 设备证书签名、设备间互验、撤销同步
 3. 客户端一体化：Agent 内置本机控制台（localhost）+ 局域网 mDNS 发现
 4. 网络提供者：Tailscale 本地 API 列出 tailnet 节点 → 固定端口握手探测是否装有客户端 → 直连
