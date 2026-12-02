@@ -17,6 +17,21 @@ if-addrs = "0.15"
 portable-pty = "0.9"
 base64 = "0.22"
 
+# ---- 服务端（feature = "server"）：HTTP/WS 用 axum，加密用 RustCrypto，网页编译期内嵌 ----
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "json", "query"], optional = true }
+hmac = { version = "0.12", optional = true }
+sha2 = { version = "0.10", optional = true }
+sha1 = { version = "0.10", optional = true }
+md-5 = { version = "0.10", optional = true }
+subtle = { version = "2", optional = true }
+getrandom = { version = "0.2", optional = true }
+include_dir = { version = "0.7", optional = true }
+
+[features]
+default = ["server"]
+# 内置服务端：rdesk-agent server ...（设备中心、管理后台、信令、STUN/TURN、登录）
+server = ["dep:axum", "dep:hmac", "dep:sha2", "dep:sha1", "dep:md-5", "dep:subtle", "dep:getrandom", "dep:include_dir"]
+
 
 
 

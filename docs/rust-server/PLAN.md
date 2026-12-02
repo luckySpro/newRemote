@@ -45,6 +45,9 @@
 
 ## 风险
 
+- 已知协议竞态（Go 版同样存在）：查看者快速断开再重连时，旧连接离开触发的 `stop` 可能晚于新连接的 `start` 到达 Agent，导致画面停住。后续给 `stop` 带上查看会话标识或由服务端按会话计数修正。
+- 瘦服务端（只开 `server` feature）需要把 main.rs 中 Agent 部分放到 `agent` feature 之后，改动较大，等修 Windows 编译的线程合并后在阶段 5 做。
+
 - 一体化二进制默认包含采集/编码依赖，服务器部署应使用瘦服务端产物（阶段 5 在 CI 里分别出包）。
 - 自研 TURN 移植后需在复杂 NAT/Safari/Firefox 下复测（Go 版本来就未验证）。
 - 修 Windows 编译的线程会改 `agent/Cargo.toml` 与 CI；本计划对 Cargo.toml 只追加 feature 与依赖，合并时手工解决。

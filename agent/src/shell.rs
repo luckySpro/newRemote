@@ -34,14 +34,17 @@ fn size(v: &serde_json::Value) -> PtySize {
 impl Shells {
     /// 处理 shell_* 消息；返回 true 表示已处理。
     pub fn handle(&mut self, v: &serde_json::Value, out: &UnboundedSender<String>) -> bool {
-        let Some(t) = v["type"].as_str() else { return false };
+        let Some(t) = v["type"].as_str() else {
+            return false;
+        };
         let sid = v["sid"].as_str().unwrap_or_default().to_string();
         match t {
             "shell_open" => {
                 if let Err(e) = self.open(&sid, v, out) {
                     let msg = format!("\r\n[rdesk] 无法启动 Shell：{e:#}\r\n");
                     let _ = out.send(serde_json::json!({"type": "shell_data", "sid": sid, "data": B64.encode(msg)}).to_string());
-                    let _ = out.send(serde_json::json!({"type": "shell_exit", "sid": sid}).to_string());
+                    let _ =
+                        out.send(serde_json::json!({"type": "shell_exit", "sid": sid}).to_string());
                 }
             }
             "shell_input" => {
@@ -63,7 +66,12 @@ impl Shells {
         true
     }
 
-    fn open(&mut self, sid: &str, v: &serde_json::Value, out: &UnboundedSender<String>) -> anyhow::Result<()> {
+    fn open(
+        &mut self,
+        sid: &str,
+        v: &serde_json::Value,
+        out: &UnboundedSender<String>,
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(!sid.is_empty(), "缺少 sid");
         self.close(sid);
         let pair = native_pty_system().openpty(size(v))?;
@@ -96,7 +104,14 @@ impl Shells {
         });
 
         println!("Shell 会话开始 {sid}");
-        self.sessions.insert(sid.to_string(), Session { master: pair.master, writer, child });
+        self.sessions.insert(
+            sid.to_string(),
+            Session {
+                master: pair.master,
+                writer,
+                child,
+            },
+        );
         Ok(())
     }
 

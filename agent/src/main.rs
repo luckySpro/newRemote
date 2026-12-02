@@ -8,6 +8,8 @@
 
 mod capture;
 mod input;
+#[cfg(feature = "server")]
+mod server;
 mod service;
 mod shell;
 mod webrtc;
@@ -37,7 +39,9 @@ fn parse_args(raw: &[String]) -> Config {
         .or_else(|_| std::env::var("HOSTNAME"))
         .ok()
         .or_else(|| {
-            std::process::Command::new("hostname").output().ok()
+            std::process::Command::new("hostname")
+                .output()
+                .ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|s| !s.is_empty())
         })
@@ -84,13 +88,19 @@ fn resolve_stun(server: &str, port: u16) -> Option<std::net::SocketAddr> {
         authority.split(':').next()?
     };
     let addrs: Vec<_> = (host, port).to_socket_addrs().ok()?.collect();
-    addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied()
+    addrs
+        .iter()
+        .find(|a| a.is_ipv4())
+        .or(addrs.first())
+        .copied()
 }
 
 fn enc(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()
@@ -113,7 +123,8 @@ fn spawn_capture(running: Arc<AtomicBool>, tx: mpsc::Sender<Vec<u8>>, fps: u32, 
                 Ok(img) => {
                     let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
                     let mut buf = Vec::with_capacity(256 * 1024);
-                    let mut e = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
+                    let mut e =
+                        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
                     if e.encode_image(&rgb).is_ok() {
                         if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send(buf) {
                             break;
@@ -144,7 +155,10 @@ fn spawn_input() -> std::sync::mpsc::Sender<input::InputEvent> {
     tx
 }
 
-async fn session(cfg: &Config, input_tx: &std::sync::mpsc::Sender<input::InputEvent>) -> anyhow::Result<()> {
+async fn session(
+    cfg: &Config,
+    input_tx: &std::sync::mpsc::Sender<input::InputEvent>,
+) -> anyhow::Result<()> {
     let url = format!(
         "{}/ws/agent?token={}&id={}&name={}&os={}&arch={}&desktop={}&shell=1&ver={}",
         cfg.server.trim_end_matches('/'),
@@ -253,6 +267,7 @@ fn usage() -> ! {
          rdesk-agent install --server ... --token ... [--name 名称]   安装为开机自启服务\n  \
          rdesk-agent uninstall                                     卸载服务\n  \
          rdesk-agent console [--server ...]                        打开管理控制台\n  \
+         rdesk-agent server -agent-token 令牌 -admin-pass 密码 ...  运行服务端（-h 查看参数）\n  \
          rdesk-agent version"
     );
     std::process::exit(2);
@@ -265,6 +280,22 @@ async fn main() {
         Some(c) if !c.starts_with("--") => (c.to_string(), all[1..].to_vec()),
         _ => ("run".to_string(), all.clone()),
     };
+    // 内置服务端：rdesk-agent server ...，或把二进制命名为 rdesk-server 直接运行（兼容原 Go 版参数）
+    #[cfg(feature = "server")]
+    {
+        let exe = std::env::args().next().unwrap_or_default();
+        let stem = std::path::Path::new(&exe)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        if stem == "rdesk-server" {
+            std::process::exit(server::run(&all).await);
+        }
+        if cmd == "server" {
+            std::process::exit(server::run(&rest).await);
+        }
+    }
     let mut cfg = parse_args(&rest);
 
     match cmd.as_str() {
@@ -295,7 +326,12 @@ async fn main() {
             return;
         }
         "version" | "-V" | "--version" => {
-            println!("rdesk-agent {} ({}/{})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+            println!(
+                "rdesk-agent {} ({}/{})",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            );
             return;
         }
         _ => usage(),
@@ -323,7 +359,10 @@ async fn main() {
     let mut backoff = 1u64;
     loop {
         match session(&cfg, &input_tx).await {
-            Ok(()) => { eprintln!("连接关闭"); backoff = 1; }
+            Ok(()) => {
+                eprintln!("连接关闭");
+                backoff = 1;
+            }
             Err(e) => eprintln!("连接错误：{e:#}"),
         }
         eprintln!("{backoff}s 后重连…");

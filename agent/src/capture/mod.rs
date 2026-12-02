@@ -65,11 +65,19 @@ mod native {
             if std::env::var_os("DISPLAY").is_none() {
                 anyhow::bail!("没有 DISPLAY 环境变量（无桌面或 Wayland 会话未开启 XWayland）");
             }
-            let (conn, screen_num) = RustConnection::connect(None).context("连接 X11 显示服务失败")?;
+            let (conn, screen_num) =
+                RustConnection::connect(None).context("连接 X11 显示服务失败")?;
             let s = &conn.setup().roots[screen_num];
-            let (root, width, height, depth) = (s.root, s.width_in_pixels, s.height_in_pixels, s.root_depth);
+            let (root, width, height, depth) =
+                (s.root, s.width_in_pixels, s.height_in_pixels, s.root_depth);
             anyhow::ensure!(depth == 24 || depth == 32, "不支持的颜色深度 {depth}");
-            Ok(Self { conn, root, width, height, depth })
+            Ok(Self {
+                conn,
+                root,
+                width,
+                height,
+                depth,
+            })
         }
     }
 
@@ -77,7 +85,15 @@ mod native {
         fn capture(&mut self) -> anyhow::Result<RgbaImage> {
             let reply = self
                 .conn
-                .get_image(ImageFormat::Z_PIXMAP, self.root, 0, 0, self.width, self.height, !0)?
+                .get_image(
+                    ImageFormat::Z_PIXMAP,
+                    self.root,
+                    0,
+                    0,
+                    self.width,
+                    self.height,
+                    !0,
+                )?
                 .reply()
                 .context("X11 GetImage 失败")?;
             let _ = self.depth;
@@ -125,7 +141,9 @@ impl Capturer for TestPattern {
 }
 
 fn test_pattern_enabled() -> bool {
-    std::env::var("RDESK_TEST_PATTERN").map(|v| v == "1").unwrap_or(false)
+    std::env::var("RDESK_TEST_PATTERN")
+        .map(|v| v == "1")
+        .unwrap_or(false)
 }
 
 /// 打开采集器；无桌面时返回错误。
@@ -138,5 +156,7 @@ pub fn open() -> anyhow::Result<Box<dyn Capturer>> {
 
 /// 启动时探测是否有可用桌面（决定是否提供远程桌面能力）。
 pub fn probe() -> Result<(), String> {
-    open().and_then(|mut c| c.capture().map(|_| ())).map_err(|e| format!("{e:#}"))
+    open()
+        .and_then(|mut c| c.capture().map(|_| ()))
+        .map_err(|e| format!("{e:#}"))
 }
