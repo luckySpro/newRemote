@@ -4,11 +4,13 @@
 
 mod auth;
 mod hub;
+mod tls;
+mod turn;
 mod util;
 mod web;
 
 use axum::{
-    extract::{ConnectInfo, Query, State, WebSocketUpgrade},
+    extract::{Query, State, WebSocketUpgrade},
     http::{header, HeaderMap, StatusCode},
     middleware,
     response::{IntoResponse, Response},
@@ -16,7 +18,6 @@ use axum::{
     Json, Router,
 };
 use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 pub struct Config {
@@ -126,6 +127,7 @@ pub struct App {
     pub cfg: Config,
     pub auth: auth::Auth,
     pub hub: hub::Hub,
+    pub turn: Option<Arc<turn::TurnServer>>,
 }
 
 type Shared = State<Arc<App>>;
@@ -162,12 +164,60 @@ pub async fn run(raw: &[String]) -> i32 {
             return 2;
         }
     };
-    if !cfg.tls_cert.is_empty() {
-        eprintln!("TLS 尚未在 Rust 服务端实现（计划阶段 3）；请暂用反向代理");
-        return 2;
-    }
+    let tls = if cfg.tls_cert.is_empty() {
+        None
+    } else {
+        match tls::load_acceptor(&cfg.tls_cert, &cfg.tls_key) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        }
+    };
     let mut secret = [0u8; 32];
     getrandom::getrandom(&mut secret).expect("系统随机数不可用");
+
+    let mut turn = None;
+    if cfg.turn_port > 0 {
+        let ip = if cfg.public_ip.is_empty() {
+            None
+        } else {
+            match cfg.public_ip.parse() {
+                Ok(ip) => Some(ip),
+                Err(_) => {
+                    eprintln!("无效的 -public-ip：{}", cfg.public_ip);
+                    return 2;
+                }
+            }
+        };
+        // 与 Go 版一致：不含 "-" 表示中继使用随机端口
+        let ports = if cfg.relay_ports.contains('-') {
+            match turn::parse_port_range(&cfg.relay_ports) {
+                Some(r) => r,
+                None => {
+                    eprintln!("无效的 -relay-ports：{}", cfg.relay_ports);
+                    return 2;
+                }
+            }
+        } else {
+            (0, 0)
+        };
+        match turn::TurnServer::start(cfg.turn_port, ip, secret.to_vec(), ports).await {
+            Ok(t) => {
+                println!(
+                    "STUN/TURN 监听 udp :{}，中继地址 {}，中继端口 {}",
+                    cfg.turn_port, t.public_ip, cfg.relay_ports
+                );
+                turn = Some(t);
+            }
+            Err(e) => {
+                eprintln!("启动 TURN 失败：{e}");
+                return 1;
+            }
+        }
+    }
+
     if cfg.no_auth {
         eprintln!(
             "⚠️  已关闭后台登录（-no-auth）：同一网络内任何人都能查看和控制设备，仅限测试使用"
@@ -180,8 +230,10 @@ pub async fn run(raw: &[String]) -> i32 {
             &cfg.admin_pass,
             secret.to_vec(),
             cfg.no_auth,
+            tls.is_some(),
         ),
         hub: hub::Hub::new(cfg.turn_port),
+        turn,
         cfg,
     });
     let listener = match tokio::net::TcpListener::bind(&addr).await {
@@ -191,13 +243,40 @@ pub async fn run(raw: &[String]) -> i32 {
             return 1;
         }
     };
-    println!("rdesk-server listening on {addr}");
-    let svc = router(app).into_make_service_with_connect_info::<SocketAddr>();
-    if let Err(e) = axum::serve(listener, svc).await {
+    println!(
+        "rdesk-server listening on {addr}{}",
+        if tls.is_some() { "（HTTPS）" } else { "" }
+    );
+    let r = router(app);
+    let res = match tls {
+        Some(acc) => match tls::TlsListener::new(listener, acc) {
+            Ok(l) => axum::serve(l, r.into_make_service_with_connect_info::<tls::Peer>()).await,
+            Err(e) => Err(e),
+        },
+        None => {
+            axum::serve(
+                listener,
+                r.into_make_service_with_connect_info::<tls::Peer>(),
+            )
+            .await
+        }
+    };
+    if let Err(e) = res {
         eprintln!("服务退出：{e}");
         return 1;
     }
     0
+}
+
+/// 取浏览器访问用的主机名：去掉端口，保留 IPv6 方括号外的地址。
+fn host_only(host: &str) -> &str {
+    if let Some(rest) = host.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(rest);
+    }
+    match host.rsplit_once(':') {
+        Some((h, p)) if !h.contains(':') && p.chars().all(|c| c.is_ascii_digit()) => h,
+        _ => host,
+    }
 }
 
 async fn method_not_allowed() -> Response {
@@ -208,12 +287,29 @@ async fn api_devices(State(app): Shared) -> impl IntoResponse {
     Json(app.hub.list())
 }
 
-async fn api_ice(State(_app): Shared, _headers: HeaderMap) -> impl IntoResponse {
-    // 阶段 3 接入 TURN 后签发临时凭证；目前只返回空列表，浏览器走 host/srflx 候选
-    (
-        [(header::CONTENT_TYPE, "application/json")],
-        r#"{"iceServers":[]}"#,
-    )
+/// 浏览器的 ICE 服务器配置：每次签发 1 小时有效的临时 TURN 凭证。
+async fn api_ice(State(app): Shared, headers: HeaderMap) -> impl IntoResponse {
+    let mut servers = vec![];
+    if let Some(t) = &app.turn {
+        let host = if app.cfg.public_host.is_empty() {
+            let h = headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            host_only(h).to_string()
+        } else {
+            app.cfg.public_host.clone()
+        };
+        let hp = if host.contains(':') {
+            format!("[{host}]:{}", app.cfg.turn_port)
+        } else {
+            format!("{host}:{}", app.cfg.turn_port)
+        };
+        let (user, pass) = t.credentials("viewer", std::time::Duration::from_secs(3600));
+        servers.push(serde_json::json!({"urls": [format!("stun:{hp}")]}));
+        servers.push(serde_json::json!({"urls": [format!("turn:{hp}?transport=udp")], "username": user, "credential": pass}));
+    }
+    Json(serde_json::json!({ "iceServers": servers }))
 }
 
 async fn ws_agent(
@@ -235,7 +331,6 @@ async fn ws_agent(
 async fn ws_view(
     State(app): Shared,
     Query(q): Query<HashMap<String, String>>,
-    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let id = q.get("id").cloned().unwrap_or_default();
@@ -287,5 +382,8 @@ mod tests {
         ]))
         .is_err());
         assert_eq!(listen_addr(":8080"), "0.0.0.0:8080");
+        assert_eq!(host_only("example.com:8080"), "example.com");
+        assert_eq!(host_only("[::1]:8080"), "::1");
+        assert_eq!(host_only("10.0.0.1"), "10.0.0.1");
     }
 }

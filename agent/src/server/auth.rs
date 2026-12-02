@@ -12,7 +12,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,16 +26,18 @@ pub struct Auth {
     pass: String,
     secret: Vec<u8>,
     disabled: bool,
+    secure: bool, // HTTPS 下 Cookie 加 Secure
     failures: Mutex<HashMap<IpAddr, Vec<Instant>>>,
 }
 
 impl Auth {
-    pub fn new(user: &str, pass: &str, secret: Vec<u8>, disabled: bool) -> Self {
+    pub fn new(user: &str, pass: &str, secret: Vec<u8>, disabled: bool, secure: bool) -> Self {
         Auth {
             user: user.into(),
             pass: pass.into(),
             secret,
             disabled,
+            secure,
             failures: Mutex::default(),
         }
     }
@@ -121,7 +123,7 @@ struct LoginReq {
 
 pub async fn handle_login(
     State(app): State<Arc<App>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(super::tls::Peer(peer)): ConnectInfo<super::tls::Peer>,
     body: Bytes,
 ) -> Response {
     let a = &app.auth;
@@ -145,10 +147,10 @@ pub async fn handle_login(
         tokio::time::sleep(Duration::from_millis(500)).await;
         return json_err(StatusCode::UNAUTHORIZED, "用户名或密码错误");
     }
-    // TLS 在阶段 3 实现后，HTTPS 下加 Secure
     let c = format!(
-        "{COOKIE_NAME}={}; Path=/; Max-Age={SESSION_TTL}; HttpOnly; SameSite=Strict",
-        a.issue(&req.username, util::unix_now())
+        "{COOKIE_NAME}={}; Path=/; Max-Age={SESSION_TTL}; HttpOnly; SameSite=Strict{}",
+        a.issue(&req.username, util::unix_now()),
+        if a.secure { "; Secure" } else { "" }
     );
     (
         [
@@ -182,7 +184,7 @@ mod tests {
     use super::*;
 
     fn auth() -> Auth {
-        Auth::new("admin", "pw", vec![7; 32], false)
+        Auth::new("admin", "pw", vec![7; 32], false, false)
     }
 
     #[test]
@@ -193,7 +195,7 @@ mod tests {
         assert_eq!(a.verify(&v, 1000 + SESSION_TTL), None, "过期应失效");
         let (p, _) = v.split_once('.').unwrap();
         assert_eq!(a.verify(&format!("{p}.AAAA"), 1001), None, "签名错误应失效");
-        let other = Auth::new("admin", "pw", vec![8; 32], false);
+        let other = Auth::new("admin", "pw", vec![8; 32], false, false);
         assert_eq!(other.verify(&v, 1001), None, "不同密钥（重启）应失效");
     }
 

@@ -5,7 +5,7 @@ const results = [];
 const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} ${name} ${extra}`); };
 (async () => {
   const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream'] });
-  const page = await browser.newPage();
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
   // 未登录访问首页应跳转登录页；接口返回 401
   await page.goto(base + '/');
   check('未登录跳转登录页', page.url().endsWith('/login.html'));
@@ -18,6 +18,13 @@ const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} 
   await page.fill('#p', 'pw'); await page.click('#b');
   await page.waitForURL(base + '/');
   check('登录成功', true);
+  if (process.env.TLS) { // Agent 不信任自签证书，HTTPS 模式只验证网页、登录与 Secure Cookie
+    const ck = (await page.context().cookies()).find(c => c.name === 'rdesk_session');
+    check('HTTPS Cookie 带 Secure', !!ck && ck.secure && ck.httpOnly);
+    check('HTTPS 设备列表接口', (await page.request.get(base + '/api/devices')).status() === 200);
+    await browser.close(); console.log(results.join('\n'));
+    process.exit(results.some(r => r.startsWith('FAIL')) ? 1 : 0);
+  }
   const devs = await (await page.request.get(base + '/api/devices')).json();
   check('设备列表', devs.length === 1 && devs[0].online && devs[0].desktop && devs[0].shell, JSON.stringify(devs[0]));
   // WebRTC 桌面
@@ -37,6 +44,20 @@ const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} 
     await page.waitForFunction(() => frames >= 5, null, { timeout: 15000 });
     check('JPEG 兜底帧', true, 'frames=' + await page.evaluate(() => frames));
   } catch (e) { check('JPEG 兜底帧', false, 'frames=' + await page.evaluate(() => frames)); }
+  // TURN 中继（?relay 强制只用 relay 候选）
+  if (process.env.RELAY) {
+    await page.click('#close');
+    await page.waitForFunction(async b => (await (await fetch(b + '/api/devices')).json())[0].viewers === 0, base);
+    const ice = await (await page.request.get(base + '/api/ice')).json();
+    check('ICE 含 TURN 凭证', ice.iceServers.length === 2 && !!ice.iceServers[1].credential, JSON.stringify(ice.iceServers[1].urls));
+    await page.goto(base + '/?relay');
+    await page.click('button[data-k="desktop"]');
+    try {
+      await page.waitForFunction(() => document.querySelector('video').videoWidth > 0, null, { timeout: 20000 });
+      const st = await page.evaluate(async () => { for (const r of (await pc.getStats()).values()) if (r.type === 'local-candidate' && r.candidateType === 'relay') return 'relay'; return 'none'; });
+      check('TURN 中继画面', await page.evaluate(() => mode) === 'webrtc' && st === 'relay', 'candidate=' + st);
+    } catch (e) { check('TURN 中继画面', false, 'mode=' + await page.evaluate(() => mode)); }
+  }
   // 远程终端
   await page.goto(base + '/');
   await page.click('button[data-k="shell"]');

@@ -2166,6 +2166,7 @@ dependencies = [
  "md-5",
  "openh264",
  "portable-pty",
+ "rustls",
  "serde",
  "serde_json",
  "sha1",
@@ -2173,6 +2174,7 @@ dependencies = [
  "str0m",
  "subtle",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.24.0",
  "x11rb",
  "xcap",
@@ -2269,6 +2271,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "once_cell",
+ "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",

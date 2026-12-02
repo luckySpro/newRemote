@@ -4,3 +4,4 @@
 |---|---|---|---|
 | 2026-12-02 04:20 | 0 | 计划、决策、进度文档；CLAUDE.md 决策更新 | 阶段 1：server feature 骨架与登录 |
 | 2026-12-02 04:20 | 1–2 | `agent/src/server/`：参数（兼容 Go flag）、内嵌网页、登录/Cookie/限速、设备列表、Agent/查看端转发；6 个单元测试；`scripts/e2e/run.sh` 对 Go 与 Rust 服务端各 10 项全部通过 | 阶段 3：STUN/TURN 移植与 /api/ice |
+| 2026-12-02 04:30 | 3 | STUN/TURN 移植（`turn.rs`）、`/api/ice` 临时凭证、`-tls-cert/-tls-key` HTTPS（rustls+ring）；10 个单元测试；e2e：RELAY=1 下 Go/Rust 均走通 relay 候选画面，TLS=1 登录与 Secure Cookie 通过 | 阶段 4：等 PR #1 合并后移植域功能；期间可先做阶段 5 的 CI 准备 |
