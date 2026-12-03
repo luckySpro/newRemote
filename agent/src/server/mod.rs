@@ -3,6 +3,7 @@
 //! 命令行参数、环境变量、HTTP/WS 路径与消息协议与原 Go 版 rdesk-server 保持一致。
 
 mod auth;
+mod certs;
 mod cluster;
 mod domain;
 mod domain_api;
@@ -345,6 +346,7 @@ pub async fn run(raw: &[String]) -> i32 {
         cluster,
         cfg,
     });
+    install_cert_hook(&app);
     if let Some(c) = &app.cluster {
         let conf = c.conf();
         if c.enabled() {
@@ -551,6 +553,27 @@ fn agent_domain(app: &App, tok: &str) -> Option<String> {
 
 // WebSocketUpgrade 用 Result 接收：先做鉴权（与 Go 版顺序一致：未授权 401，再检查升级头）
 type Upgrade = Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>;
+
+/// 设备证书的签发方式：全局设备（域为空）在集群里用集群密钥派生的公共密钥；
+/// 本节点上的域用本节点的域密钥；本节点不认识的域（在其他节点上）请域所在节点代签。
+pub(crate) fn install_cert_hook(app: &Arc<App>) {
+    let weak = Arc::downgrade(app);
+    app.hub.set_cert_hook(Arc::new(move |dom: String, id: String, pk: String| {
+        let weak = weak.clone();
+        Box::pin(async move {
+            let app = weak.upgrade()?;
+            let cl = app.cluster.as_ref().filter(|c| c.enabled());
+            if dom.is_empty() {
+                let g = cl.map(|c| certs::cluster_global_key(&c.conf().key));
+                return app.hub.certs.issue("", &id, &pk, g.as_ref());
+            }
+            match cl {
+                Some(c) if !app.auth.domains.exists(&dom) => c.remote_cert(&dom, &id, &pk).await,
+                _ => app.hub.certs.issue(&dom, &id, &pk, None),
+            }
+        })
+    }));
+}
 
 async fn ws_agent(
     State(app): Shared,

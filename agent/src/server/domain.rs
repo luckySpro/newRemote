@@ -353,7 +353,6 @@ impl DomainStore {
             .map(|u| u.role.clone())
     }
 
-    #[cfg(test)]
     pub fn exists(&self, domain: &str) -> bool {
         self.domains.lock().unwrap().contains_key(domain)
     }

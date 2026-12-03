@@ -11,6 +11,7 @@
 //! 机器名只作显示名。查看端按数字 ID 连接；为兼容旧链接，也接受“域 + 机器 ID”。
 
 use super::auth::Identity;
+use super::certs::{Bundle, Certs};
 use super::util;
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
@@ -39,6 +40,7 @@ pub struct AgentInfo {
     pub desktop: bool,
     pub shell: bool,
     pub addr: String, // 接入时的来源 IP（服务端看到的地址）
+    pub pk: String,   // 新版 Agent 的设备公钥（Ed25519，base64url）：带了才签发设备证书；旧版为空
 }
 
 impl AgentInfo {
@@ -62,6 +64,7 @@ impl AgentInfo {
             desktop: g("desktop") != "0",
             shell: g("shell") == "1",
             addr: String::new(),
+            pk: Some(g("pk")).filter(|p| crate::cert::valid_public(p)).unwrap_or_default(),
         })
     }
 }
@@ -191,6 +194,8 @@ struct DeviceRecord {
     addr: String,
     #[serde(default)]
     last_seen: u64, // Unix 秒
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pk: String, // 设备公钥（新版 Agent）：设备被移除或换了密钥时用来吊销
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -209,7 +214,21 @@ pub struct Hub {
     presence: watch::Sender<u64>,
     /// 下发给 Agent 的服务器节点地址（多服务器；为空则 hello 不带 nodes，与旧版一致）
     nodes: Mutex<Vec<String>>,
+    /// 设备证书的签名密钥与吊销列表（keys.json）
+    pub certs: Certs,
+    /// 签发设备证书的方式（多服务器时域可能在别的节点上）；未设置时用本节点密钥签发
+    cert_hook: std::sync::OnceLock<CertHook>,
 }
+
+/// 签发设备证书：(域, 数字设备 ID, 设备公钥) → 证书包。
+pub type CertHook = Arc<
+    dyn Fn(String, String, String) -> futures_util::future::BoxFuture<'static, Option<Bundle>>
+        + Send
+        + Sync,
+>;
+
+/// 在线设备每隔多久换一次新证书（证书有效期 30 天）。
+const CERT_RENEW: Duration = Duration::from_secs(86400);
 
 /// 挂到设备上的一个查看者（本机浏览器或经其他节点转来的查看者）。
 pub struct ViewerLink {
@@ -276,6 +295,7 @@ impl Hub {
                                     desktop: r.desktop,
                                     shell: r.shell,
                                     addr: r.addr,
+                                    pk: r.pk,
                                 },
                                 key: r.key,
                                 domain: r.domain,
@@ -292,7 +312,10 @@ impl Hub {
                 Err(e) => return Err(e.to_string()),
             }
         }
+        let certs = Certs::open(path.as_ref().map(|p| p.with_file_name("keys.json")))?;
         Ok(Hub {
+            certs,
+            cert_hook: std::sync::OnceLock::new(),
             devices: Mutex::new(devices),
             seq: AtomicU64::new(1),
             turn_port,
@@ -326,6 +349,7 @@ impl Hub {
                 shell: d.info.shell,
                 addr: d.info.addr.clone(),
                 last_seen: unix_secs(d.last_seen),
+                pk: d.info.pk.clone(),
             })
             .collect();
         list.sort_by(|a, b| a.id.cmp(&b.id));
@@ -440,6 +464,11 @@ impl Hub {
         self.presence.send_modify(|n| *n += 1);
     }
 
+    /// 设置签发设备证书的方式（只能设置一次）。
+    pub fn set_cert_hook(&self, h: CertHook) {
+        let _ = self.cert_hook.set(h);
+    }
+
     /// 设置 hello 里下发给 Agent 的服务器节点地址。
     pub fn set_nodes(&self, nodes: Vec<String>) {
         *self.nodes.lock().unwrap() = nodes;
@@ -491,7 +520,9 @@ impl Hub {
         match ds.get(id) {
             None => Err("设备不存在"),
             Some(d) if d.online => Err("设备在线，不能移除；请先在设备上卸载客户端"),
-            Some(_) => {
+            Some(d) => {
+                // 移除的设备吊销其证书：同域其他设备不再认可它（直到它重新接入、拿到新证书）
+                self.certs.revoke(&d.domain, &d.info.pk);
                 ds.remove(id);
                 self.save(&ds);
                 Ok(())
@@ -516,6 +547,7 @@ impl Hub {
         });
         self.save(&ds);
         drop(ds);
+        self.certs.drop_domain(domain);
         self.bump_presence();
     }
 
@@ -525,6 +557,7 @@ impl Hub {
         let kick = Arc::new(Notify::new());
         let key = uid_key(&info.uid);
         info.uid.clear();
+        let pk = info.pk.clone();
 
         let id = {
             let mut ds = self.devices.lock().unwrap();
@@ -553,6 +586,12 @@ impl Hub {
             }
             if !key.is_empty() {
                 d.key = key;
+            }
+            // 设备换了密钥（重装、身份文件丢失）：吊销旧公钥；旧版 Agent 不带公钥时保留原记录以便日后吊销
+            if info.pk.is_empty() {
+                info.pk = std::mem::take(&mut d.info.pk);
+            } else if !d.info.pk.is_empty() && d.info.pk != info.pk {
+                self.certs.revoke(&d.domain, &d.info.pk);
             }
             d.info = info;
             d.online = true;
@@ -585,6 +624,30 @@ impl Hub {
             hello["nodes"] = serde_json::json!(nodes);
         }
         let _ = tx.send(json(hello));
+        // 新版 Agent（带了设备公钥）：签发设备证书，在线期间每天换新；旧版 Agent 收不到这条消息
+        if !pk.is_empty() {
+            let (hook, certs_tx, domain, id) = (self.cert_hook.get().cloned(), tx.clone(), domain.clone(), id.clone());
+            let local = hook.is_none().then(|| self.certs.issue(&domain, &id, &pk, None));
+            tokio::spawn(async move {
+                let mut local = local;
+                loop {
+                    let b = match (&hook, local.take()) {
+                        (_, Some(b)) => b,
+                        (Some(h), None) => h(domain.clone(), id.clone(), pk.clone()).await,
+                        (None, None) => break, // 没有签发方式（只在测试里）：只发一次
+                    };
+                    if let Some(b) = b {
+                        if certs_tx.send(json(b.to_msg())).is_err() {
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(CERT_RENEW).await;
+                    if certs_tx.is_closed() {
+                        break;
+                    }
+                }
+            });
+        }
 
         let (mut sink, mut stream) = sock.split();
         let writer = tokio::spawn(async move {

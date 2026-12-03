@@ -10,6 +10,7 @@
 
 #[cfg(feature = "agent")]
 mod agent;
+mod cert;
 #[cfg(feature = "agent")]
 mod capture;
 #[cfg(feature = "agent")]

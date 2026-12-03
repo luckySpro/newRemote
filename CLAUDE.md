@@ -34,7 +34,8 @@ agent/             Rust：一体化二进制 rdesk-agent（feature agent = 被�
   src/agent.rs     Agent 子命令 run/install/uninstall/console、会话循环、能力探测
   src/server/      Rust 服务端（与 Go 版参数、接口、数据文件兼容）：mod.rs 参数与路由、hub.rs 转发、auth.rs 会话、
                    domain.rs/domain_api.rs 域、turn.rs STUN/TURN、tls.rs HTTPS、web.rs 内嵌网页、http_tests.rs 接口测试、
-                   cluster.rs 多服务器（节点互联、在线表同步、跨节点转发查看会话，见 docs/cluster.md）
+                   cluster.rs 多服务器（节点互联、在线表同步、跨节点转发查看会话，见 docs/cluster.md）、certs.rs 设备证书签发与吊销
+  src/cert.rs      设备证书（Ed25519 签发/校验/挑战签名，客户端与服务端共用，见 docs/device-certs.md）
   src/webrtc.rs    str0m 会话、多网卡 host 候选、STUN srflx、OpenH264 编码线程
   src/capture/     采集：Win/Mac=xcap，Linux=x11rb；无桌面→仅 Shell；RDESK_TEST_PATTERN=1 测试图案
   src/input/       键鼠：enigo（Linux 走 x11rb+XTest）
@@ -63,8 +64,10 @@ docs/rust-server/  服务端 Rust 化的计划、决策、进度
 - Agent → 查看端：`webrtc_answer|webrtc_error{sid}`、`shell_data{sid,data(base64)}`、`shell_exit`；二进制帧 = JPEG
 - 服务端 → 查看端：`agent_reconnected`、`session_info{agent_ip,viewer_ip}`；最后一个查看者离开 → 向 Agent 发 `stop`
 - 多服务器（`-cluster-key` 启用，不设则与单机版相同）：hello 可选追加 `nodes:[ws地址]`，新版 Agent 记下作备用；`--server` 可写逗号分隔多台，
-  按 TCP 连接耗时选最快、断线换下一台，带上原数字 ID（num）所以跨节点不变号。节点间 `/ws/node?key=`：`hello/presence/peers/open/msg/close/tok/tokr`，
+  按 TCP 连接耗时选最快、断线换下一台，带上原数字 ID（num）所以跨节点不变号。节点间 `/ws/node?key=`：`hello/presence/peers/open/msg/close/tok/tokr/sign/signr`，
   二进制帧 = 8 字节 bid + JPEG；`/api/devices` 合并其他节点的在线设备（带 `node` 字段）。兼容：旧 Agent、旧网页、devices.json/domains.json 都不变
+- 设备证书（见 docs/device-certs.md）：新版 Agent 在 /ws/agent 上带 `pk`（Ed25519 设备公钥），服务端用域签名密钥（`keys.json`）签发，
+  发 `cert{cert:{body,sig},trust,revoked}`（只发给带 pk 的 Agent，在线时每天换新）；集群里域在别的节点时经 `sign/signr` 代签
 - 键盘按物理键位：`key_down/up{key,code}`（code 为 KeyboardEvent.code，Agent 优先按 code 映射，旧控制端只发 key 时按 key 兜底）；Mac 控制非 Mac 时网页把 ⌘ 换成 Ctrl；
   `type_text{text}` 直接输入文字（中文）；`release_all` 松开所有按键（失焦/断开时）
 - 剪贴板：查看端 → Agent `clipboard_set{text,paste}`（paste=true 写入后按一次粘贴键）；Agent → 查看端 `clipboard{text}`（有画面会话时每秒检查，变化才发，开始查看前的内容不发）
@@ -91,7 +94,7 @@ CI 全平台编译通过（服务端 5 平台 + 客户端 win-x64/linux-x64,arm6
 ## 路线图（按顺序）
 
 1. ✅ CI 全平台编译通过，修 Windows 编译问题（下一步：Windows 真机验证）
-2. 账号与设备身份：账号根密钥（助记词/Passkey 备份）+ 设备证书签名、设备间互验、撤销同步
+2. 账号与设备身份：✅ 设备证书签发与吊销（docs/device-certs.md）；待做：设备间互验（随直连一起）、账号根密钥（助记词/Passkey 备份）
 3. 客户端一体化：Agent 内置本机控制台（localhost）+ 局域网 mDNS 发现
 4. 网络提供者：Tailscale 本地 API 列出 tailnet 节点 → 固定端口握手探测是否装有客户端 → 直连
 5. 多碰头节点（节点间同步在线表）+ 中继迁入 Rust 使客户端可当超级节点 + DHT 兜底
