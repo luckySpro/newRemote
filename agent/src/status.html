@@ -266,10 +266,22 @@ document.addEventListener('click', async e => {
     if (!r.ok) alert(r.error || '打开失败');
   } catch { alert('打开失败：rdesk 后台可能已退出'); }
 });
+// App 内 WebView 的 Clipboard API 可能不可用或被拒：失败时退回隐藏输入框 + execCommand
+function copyText(text) {
+  const legacy = () => {
+    const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-1000px;top:0;opacity:0';
+    document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+    let ok = false; try { ok = document.execCommand('copy'); } catch {}
+    ta.remove();
+    return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'));
+  };
+  return navigator.clipboard && window.isSecureContext ? navigator.clipboard.writeText(text).catch(legacy) : legacy();
+}
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-copy]');
   if (!b) return;
-  navigator.clipboard?.writeText(b.dataset.copy).then(() => { b.title = '已复制'; b.classList.add('pri'); setTimeout(() => { b.title = '复制设备 ID'; b.classList.remove('pri'); }, 1200); }, () => {});
+  copyText(b.dataset.copy).then(() => { b.title = '已复制'; b.classList.add('pri'); setTimeout(() => { b.title = '复制设备 ID'; b.classList.remove('pri'); }, 1200); }, () => {});
 });
 // 断开所有控制：带自定义头，Agent 据此确认是本页发起（其它网站无法跨站伪造）
 document.addEventListener('click', async e => {

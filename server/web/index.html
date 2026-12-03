@@ -656,7 +656,7 @@ function renderInsp(d) {
       <dt>IP</dt><dd class="mono">${esc(d.addr || '—')}</dd>
       ${d.domain ? `<dt>所属域</dt><dd>${esc(d.domain)}</dd>` : ''}${d.node ? `<dt>节点</dt><dd>${esc(d.node)}</dd>` : ''}${d.viewers ? `<dt>查看中</dt><dd>${d.viewers} 人</dd>` : ''}</dl>`;
   P.querySelectorAll('[data-k]').forEach(b => b.onclick = () => connect(d.id, d.name, b.dataset.k, d.domain));
-  P.querySelector('[data-copy]').onclick = () => { navigator.clipboard?.writeText(d.id); hint('已复制设备 ID'); };
+  P.querySelector('[data-copy]').onclick = () => { copyHint(d.id, '已复制设备 ID'); };
   const rm = P.querySelector('[data-rm]');
   if (rm) rm.onclick = async () => {
     if (!confirm(`从列表移除 ${d.name || d.id}？设备再次上线时会重新出现；要彻底移除请在设备上运行 rdesk-agent uninstall。`)) return;
@@ -750,7 +750,7 @@ function render() {
     if (!confirm(`从列表移除 ${el.dataset.name || el.dataset.id}？设备再次上线时会重新出现；要彻底移除请在设备上运行 rdesk-agent uninstall。`)) return;
     try { await api('/api/devices/remove', { id: el.dataset.id, domain: el.dataset.domain }); refresh(); } catch (e) { alert(e.message); }
   });
-  L.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => { navigator.clipboard?.writeText(b.dataset.copy); hint('已复制设备 ID'); });
+  L.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => { copyHint(b.dataset.copy, '已复制设备 ID'); });
 }
 
 // ===== 工具 =====
@@ -850,7 +850,7 @@ function renderClients() {
     || '<tr><td colspan="6" class="muted">还没有客户端接入</td></tr>');
 }
 $('#instTabs').querySelectorAll('button').forEach(b => b.onclick = () => { instOs = b.dataset.v; renderClients(); });
-$('#instCopy').onclick = () => { navigator.clipboard?.writeText(installCmd(instOs)); hint('已复制安装命令'); };
+$('#instCopy').onclick = () => { copyHint(installCmd(instOs), '已复制安装命令'); };
 
 // ===== 账号 =====
 function renderAccount() {
@@ -1396,12 +1396,23 @@ $('#clipType').onclick = () => { if (clipVal()) { wsSend({ type: 'type_text', te
 $('#clipPaste').onclick = () => { if (clipVal()) { wsSend({ type: 'clipboard_set', text: clipVal(), paste: true }); hint('已粘贴到远端'); } };
 $('#clipSet').onclick = () => { if (clipVal()) { wsSend({ type: 'clipboard_set', text: clipVal() }); hint('已写入远端剪贴板'); } };
 // 本机剪贴板写入：安全上下文用 Clipboard API；HTTP 访问时用隐藏输入框 + execCommand（需要用户点击）
+// App 内（WKWebView/WebView2）与 HTTP 页面里 Clipboard API 常不可用或被拒，失败时同样退回 execCommand
 function copyLocal(text) {
-  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
-  const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;left:-1000px;top:0';
-  document.body.appendChild(t); t.select();
-  const ok = document.execCommand('copy'); t.remove();
-  return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'));
+  const legacy = () => {
+    const a = document.activeElement;
+    const t = document.createElement('textarea'); t.value = text; t.setAttribute('readonly', '');
+    t.style.cssText = 'position:fixed;left:-1000px;top:0;opacity:0';
+    document.body.appendChild(t); t.focus(); t.select(); t.setSelectionRange(0, text.length);
+    let ok = false; try { ok = document.execCommand('copy'); } catch {}
+    t.remove(); if (a && a.focus) a.focus();
+    return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'));
+  };
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).catch(legacy);
+  return legacy();
+}
+// 复制并提示结果（复制失败时如实提示，不再假装成功）
+function copyHint(text, msg) {
+  copyLocal(String(text ?? '')).then(() => hint(msg), () => hint('复制失败，请手动选择文字复制'));
 }
 $('#clipCopy').onclick = () => copyLocal(remoteClip).then(() => hint('已复制到本机剪贴板'), () => hint('复制失败，请手动选择文字复制'));
 function onRemoteClipboard(text) {
@@ -1688,7 +1699,7 @@ ${esc(joinLink)}</code><button class="btn sm" data-a="copyinv">${icon('copy')}�
   const cmd = `rdesk-agent install --server ${agentServer()} --token ${tok}`;
   const on = (sel, fn) => { const el = box.querySelector(sel); if (el) el.onclick = fn; };
   const act = fn => async () => { try { await fn(); } catch (e) { alert(e.message); } };
-  const copy = t => () => { navigator.clipboard?.writeText(t); hint('已复制'); };
+  const copy = t => () => { copyHint(t, '已复制'); };
   on('[data-a=copycmd]', copy(cmd));
   on('[data-a=copytok]', copy(tok));
   on('[data-a=copyinv]', copy(joinLink));
@@ -1740,8 +1751,8 @@ function renderCluster(fill) {
   $('#clJoinCmd').textContent = `rdesk-agent server -admin-pass 后台密码 -public-ip 本机公网IP -agent-token ${srv.agent_token || '全局令牌（可留空）'} -cluster-key ${cl.key} -node-name 节点名 -node-url ws://本机公网IP:8080 -peers ${self}`;
 }
 $('#clKeyShow').onclick = () => { const k = $('#clKey'); k.type = k.type === 'password' ? 'text' : 'password'; $('#clKeyShow').textContent = k.type === 'password' ? '显示' : '隐藏'; };
-$('#clKeyCopy').onclick = () => { navigator.clipboard?.writeText($('#clKey').value); hint('已复制集群密钥'); };
-$('#clJoinCopy').onclick = () => { navigator.clipboard?.writeText($('#clJoinCmd').textContent); hint('已复制命令'); };
+$('#clKeyCopy').onclick = () => { copyHint($('#clKey').value, '已复制集群密钥'); };
+$('#clJoinCopy').onclick = () => { copyHint($('#clJoinCmd').textContent, '已复制命令'); };
 $('#clSave').onclick = async () => {
   const body = { enabled: true, key: $('#clKey').value.trim(), name: $('#clName').value.trim(), url: $('#clUrl').value.trim() };
   if (cl?.enabled && cl.key && body.key !== cl.key && !confirm('更换集群密钥后，其他节点要改成同样的密钥才能重新连上，确定？')) return;
