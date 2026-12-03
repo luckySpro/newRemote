@@ -22,6 +22,8 @@ mod files;
 mod input;
 #[cfg(feature = "agent")]
 mod notify;
+#[cfg(feature = "agent")]
+mod perm;
 #[cfg(feature = "server")]
 mod server;
 #[cfg(feature = "agent")]

@@ -18,6 +18,7 @@
   .card .tag { background: var(--bad); color: #fff; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 10px; }
   #kick { margin-left: auto; border: 0; background: var(--bad); color: #fff; font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 7px; cursor: pointer; }
   #kick:disabled { opacity: .6; cursor: default; }
+  .perm { margin-left: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px; cursor: pointer; }
   .card h2 { font-size: 14px; margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
   dl { margin: 0; padding: 10px 16px; display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 7px 10px; border-bottom: 1px solid var(--line); }
   dl:last-child { border-bottom: 0; }
@@ -103,7 +104,10 @@ function render(d) {
     ${row('客户端版本', 'v' + esc(i.version))}
     ${row('客户端系统', esc(i.os_version) + ' · ' + esc(i.arch))}
     ${row('远程桌面', d.desktop ? '可用' : '不可用（仅远程终端）')}
-    ${d.desktop ? row('键鼠控制', d.input_ok ? '可用' : `<span class="err">不可用${d.input_error ? '：' + esc(d.input_error) : ''}</span>`, 'macOS 需在 系统设置 → 隐私与安全性 → 辅助功能 中允许 rdesk，授权后自动生效') : ''}
+    ${d.desktop ? row('键鼠控制', d.input_ok ? '可用' : `<span class="err">不可用${d.input_error ? '：' + esc(d.input_error) : ''}</span>${d.perm ? permBtn('accessibility', '打开“辅助功能”设置') : ''}`,
+        d.perm ? '点按钮后在列表里打开 rdesk 的开关，授权后自动生效。若列表里已有 rdesk 但仍不可用（升级后常见），先用“−”删掉它再点按钮重新添加' : '') : ''}
+    ${d.desktop && d.perm ? row('屏幕录制', d.perm.screen ? '已允许' : `<span class="err">未允许（对方只能看到桌面背景）</span>${permBtn('screen', '打开“屏幕录制”设置')}`,
+        '在列表里打开 rdesk 的开关后，需从左侧“退出”再重新打开 rdesk 才生效') : ''}
     ${row('编码器', `${i.hw_encode ? '硬编' : '软编'}（${esc(i.encoder)}）· ${esc(i.codec)} ${esc(i.profile)}`)}
     ${row('采集方式', esc(i.capture))}
     ${row('被控策略', { auto: '自动允许（有人连接时通知）', ask: '每次需本机确认', deny: '禁止远程控制' }[d.access] || '—', '启动参数 --access auto|ask|deny，桌面版在“服务器设置”里修改')}
@@ -137,6 +141,16 @@ async function tick() {
   try { render(await (await fetch('/status.json', { cache: 'no-store' })).json()); }
   catch { $('#root').innerHTML = '<div class="card"><div class="empty err">读取失败：Agent 可能已退出</div></div>'; }
 }
+const permBtn = (kind, text) => ` <button class="perm" data-kind="${kind}" type="button">${text}</button>`;
+// macOS 权限：弹出系统授权提示并打开系统设置对应页面
+document.addEventListener('click', async e => {
+  const kind = e.target.dataset && e.target.dataset.kind;
+  if (!kind || !e.target.classList.contains('perm')) return;
+  try {
+    const r = await (await fetch('/permission?kind=' + kind, { method: 'POST', headers: { 'X-Rdesk': '1' } })).json();
+    if (!r.ok) alert(r.error || '打开失败');
+  } catch { alert('打开失败：Agent 可能已退出'); }
+});
 // 断开所有控制：带自定义头，Agent 据此确认是本页发起（其它网站无法跨站伪造）
 document.addEventListener('click', async e => {
   if (e.target.id !== 'kick') return;
