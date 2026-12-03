@@ -1,13 +1,14 @@
 /* rdesk 色境令牌（鉴色·色境 v3，八套中国传统色整体配色）。
  * 来源：lucky-rust-fullstack 技能 references/jianse-realms.css；色名见注释，取自 nevertoday/zhongguo-traditional-colors。
  * 用法：<html data-realm="tianqing|...">，由 /theme/realm.js 按设置（固定一套 / 跟随系统浅深各一套）写入。
- * 页面与组件只写语义令牌：底 --bg、承 --surface/--inset、界 --line、框 --nav-*、主 --accent、辅 --data-*/--link、
+ * 页面与组件只写语义令牌：底 --bg、承 --surface/--inset、界 --line、框 --nav-*、主 --accent、辅 --data-1、--data-2、--link、
  * 点 --point/--mark（≤5%）、状态 --ok/--warn/--danger/--info（各带 -bg）、字 --text/--text-2/--text-3。
+ * [data-realm-preview] 让任意元素按某套色境着色（设置里的色境预览卡片）。
  * 选择器用 :root[data-realm]，优先级高于页面自己的 :root 变量（管理后台 App 内样式靠它覆盖旧变量）。
  * 本文件同时存在于 server/web/theme/ 与 app/ui/theme/，内容必须一致（agent 测试会检查）。 */
 
 /* 宣纸（浅，默认）：汉白玉底 · 苍筤主色 */
-:root[data-realm="xuanzhi"] {
+:root[data-realm="xuanzhi"], [data-realm-preview="xuanzhi"] {
   color-scheme: light;
   --bg: #F8F4ED; --surface: #FFFEF8; --inset: #F5F0E6; --line: #DAD4CB;      /* 汉白玉 象牙白 米白 浅灰 */
   --text: #1D1B1C; --text-2: #3B3A3E; --text-3: #424B50;                     /* 墨色 松烟墨 鸦青 */
@@ -22,7 +23,7 @@
   --info: #2A3C5C;   --info-bg: #E6F2FF;    /* 黛蓝 / 东方既白 */
 }
 /* 天青·汝窑（浅）：霜色底，黛青导航框住冷釉，靛青主色，铁足暖褐做点缀 */
-:root[data-realm="tianqing"] {
+:root[data-realm="tianqing"], [data-realm-preview="tianqing"] {
   --logo-bg: #E8F4F8; --logo-fg: #2A475F;
   color-scheme: light;
   --bg: #E8F4F8; --surface: #F0F8FF; --inset: #F2F3F4; --line: #D0DFE6;      /* 霜色 玉色 霜白 远天蓝 */
@@ -38,7 +39,7 @@
   --info: #15559A;   --info-bg: #E6F2FF;    /* 海涛蓝 / 东方既白 */
 }
 /* 秋香·古籍（浅）：粉白纸色，秋香双线，檀褐主色，朱砂只用于印章 */
-:root[data-realm="qiuxiang"] {
+:root[data-realm="qiuxiang"], [data-realm-preview="qiuxiang"] {
   --logo-bg: #D92121; --logo-fg: #FFFEF9;
   color-scheme: light;
   --bg: #FBF2E3; --surface: #FFFEF9; --inset: #FBECDE; --line: #DAD4CB;      /* 粉白 雪白 荷花白 浅灰 */
@@ -55,7 +56,7 @@
   --info: #2E5D8C;   --info-bg: #E6F2FF;    /* 石青 / 东方既白 */
 }
 /* 竹月（浅）：月白底，苍绿导航，深绿主色，藕丝与葡萄酒红取互补 */
-:root[data-realm="zhuyue"] {
+:root[data-realm="zhuyue"], [data-realm-preview="zhuyue"] {
   --logo-bg: #EEF7F2; --logo-fg: #0D5E3A;
   color-scheme: light;
   --bg: #EEF7F2; --surface: #FFFEF9; --inset: #E8F4F0; --line: #DFECD5;      /* 月白 雪白 白雪藤 艾背绿 */
@@ -71,7 +72,7 @@
   --info: #2A3C5C;   --info-bg: #E6F2FF;
 }
 /* 藕荷（浅）：浅杏粉底，海象紫导航，绛紫主色，亚丁绿与青矾绿取互补 */
-:root[data-realm="ouhe"] {
+:root[data-realm="ouhe"], [data-realm-preview="ouhe"] {
   --logo-bg: #F8EBE6; --logo-fg: #8E354A;
   color-scheme: light;
   --bg: #F5E6E0; --surface: #F8F4F0; --inset: #F0D9D0; --line: #F2CAC9;      /* 浅杏粉 荼蘼白 杏粉 淡绯 */
@@ -87,7 +88,7 @@
   --info: #2E5A6F;   --info-bg: #E6F2FF;
 }
 /* 黛夜·青灯（深）：墨黑底，暗蓝导航，秋波蓝主色，缃绮灯火做点缀，浅绛取冷暖对照 */
-:root[data-realm="daiye"] {
+:root[data-realm="daiye"], [data-realm-preview="daiye"] {
   --logo-bg: #F8C471; --logo-fg: #0F1A20;
   color-scheme: dark;
   --bg: #0F1A20; --surface: #1C2938; --inset: #142334; --line: #2B333E;      /* 墨黑 鸽蓝 钢青 青灰 */
@@ -103,7 +104,7 @@
   --info: #8ABCD1;   --info-bg: #21373D;    /* 秋波蓝 / 灰蓝 */
 }
 /* 墨竹（深）：莽丛绿底，梅子青主色，山黎豆红与樱粉取冷暖对照 */
-:root[data-realm="mozhu"] {
+:root[data-realm="mozhu"], [data-realm-preview="mozhu"] {
   --logo-bg: #7BC092; --logo-fg: #141E1B;
   color-scheme: dark;
   --bg: #141E1B; --surface: #223E36; --inset: #1A3B32; --line: #2E4B3A;      /* 莽丛绿 苍绿 深海绿 墨玉 */
@@ -119,7 +120,7 @@
   --info: #C3D7DF;   --info-bg: #21373D;    /* 井天蓝 / 灰蓝 */
 }
 /* 绛夜（深）：李紫底，樱粉主色，天水碧与蓝绿在酒红底上取互补 */
-:root[data-realm="jiangye"] {
+:root[data-realm="jiangye"], [data-realm-preview="jiangye"] {
   --logo-bg: #F7B7C5; --logo-fg: #2B1216;
   color-scheme: dark;
   --bg: #2B1216; --surface: #382129; --inset: #30161C; --line: #4C1F24;      /* 李紫 磨石紫 卵石紫 葡萄紫 */
@@ -135,7 +136,7 @@
   --info: #AED9D4;   --info-bg: #21373D;    /* 天水碧 / 灰蓝 */
 }
 /* 派生量：只由上面的令牌混出，不另立颜色 */
-:root[data-realm] {
+:root[data-realm], [data-realm-preview] {
   --mark: var(--point);
   --line-strong: color-mix(in srgb, var(--text) 28%, var(--surface));
   --line-soft: color-mix(in srgb, var(--line) 55%, var(--surface));
@@ -152,5 +153,5 @@
   --font-mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 }
 /* 竹月的藕丝点缀对承色不足 3:1，选中标记改用深绿印色（须在上面的通用 --mark 之后） */
-:root[data-realm="zhuyue"] { --mark: var(--seal); }
+:root[data-realm="zhuyue"], [data-realm-preview="zhuyue"] { --mark: var(--seal); }
 :root[data-realm] ::selection { background: var(--accent-soft); color: var(--text); }

@@ -219,6 +219,9 @@ pub fn router(app: Arc<App>) -> Router {
             post(auth::handle_login).fallback(method_not_allowed),
         )
         .route("/login.html", get(web::serve))
+        // 色境样式与脚本：登录页也要用（App 内按色境着色），不含任何数据
+        .route("/theme/realms.css", get(web::serve))
+        .route("/theme/realm.js", get(web::serve))
         .merge(domain_api::public_routes())
         .merge(admin)
         .with_state(app)

@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>登录 · rdesk</title>
+<script src="/theme/realm.js" data-only-app></script>
+<link rel="stylesheet" href="/theme/realms.css">
 <style>
   body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: radial-gradient(1200px 600px at 10% -10%, #dfe8ff 0%, transparent 60%), radial-gradient(900px 500px at 110% 110%, #e9e3ff 0%, transparent 60%), #f3f5f9;
          font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -22,7 +24,16 @@
   .submit:disabled { opacity: .6; }
   #err { color: #dc2626; font-size: 13px; min-height: 18px; margin-top: 12px; }
   [hidden] { display: none !important; }
+  /* rdesk 桌面 App 内：按色境着色（浏览器版保持原样） */
+  .app body { background: var(--bg); font-family: var(--font-sans); }
+  .app .card { background: var(--surface); border: 1px solid var(--line); box-shadow: 0 4px 24px var(--shadow); }
+  .app h1 { color: var(--text); font-family: var(--font-serif); } .app .logo { background: var(--logo-bg, var(--accent)); color: var(--logo-fg, var(--on-accent)); box-shadow: 0 0 0 1px var(--line); }
+  .app .sub, .app label, .app .tip { color: var(--text-2); }
+  .app .tabs { border-bottom-color: var(--line); } .app .tabs button { color: var(--text-2); } .app .tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+  .app input { background: var(--surface); color: var(--text); border-color: var(--field-line); } .app input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .app .submit { background: var(--accent); color: var(--on-accent); font-weight: 600; } .app #err { color: var(--danger); }
 </style>
+<script>if (/ rdesk-app$/.test(navigator.userAgent)) document.documentElement.classList.add('app');</script>
 </head>
 <body>
 <div class="card">

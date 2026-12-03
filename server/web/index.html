@@ -7,6 +7,9 @@
 <link rel="stylesheet" href="/vendor/xterm.css">
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/addon-fit.js"></script>
+<!-- 色境（八套配色）：只在 rdesk 桌面 App 内生效，浏览器版保持原样；色境由 App 按本机设置同步 -->
+<script src="/theme/realm.js" data-only-app></script>
+<link rel="stylesheet" href="/theme/realms.css">
 <style>
   :root {
     --bg: #f3f5f9; --panel: #fff; --line: #e6e9ef; --text: #1c2333; --sub: #687083; --faint: #9aa1b0;
@@ -271,12 +274,108 @@
   #clipPanel .na { color: var(--faint); }
   #clipBtn.dot::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #f97316; margin-left: -4px; align-self: flex-start; }
   @media (max-width: 760px) { #netBtn .rt { display: none; } #netPanel { top: 52px; right: 8px; } }
-  /* ---------- rdesk 桌面 App 内：导航在 App 侧边栏，这里隐藏自己的侧边栏，配色贴近系统 ---------- */
-  .app body { background: #f5f5f7; font-size: 13px; -webkit-font-smoothing: antialiased; }
+  /* ---------- rdesk 桌面 App 内：导航在 App 侧边栏；工具栏 + 紧凑表格 + 右侧详情 + 底部状态栏；颜色全部取色境令牌 ---------- */
+  /* 旧变量指向色境语义令牌（--bg/--line/--text/--ok/--warn 由 realms.css 的 :root[data-realm] 直接覆盖） */
+  .app { --panel: var(--surface); --sub: var(--text-2); --faint: var(--text-3); --pri: var(--accent); --pri-soft: var(--accent-soft);
+    --ok-soft: var(--ok-bg); --warn-soft: var(--warn-bg); --bad: var(--danger); --radius: 10px; }
+  .app body { background: var(--bg); color: var(--text); font: 13px/1.45 var(--font-sans); -webkit-font-smoothing: antialiased; }
   .app #side { display: none; }
-  .app main { padding: 30px 32px 40px; }
-  .app .page-head h1 { font-size: 22px; letter-spacing: -.2px; }
-  .app .card { border: 0; border-radius: 10px; box-shadow: 0 0 0 .5px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.04); }
+  .app #app { min-height: 100vh; }
+  .app main { padding: 0 0 26px; display: flex; flex-direction: column; min-height: 100vh; }
+  .app main > section:not([hidden]) { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .app main > section > :not(.page-head) { margin-left: 24px; margin-right: 24px; }
+  .app main > section > .page-head + * { margin-top: 20px; }
+  /* 工具栏（承）：标题 + 筛选 + 搜索 + 快速连接 */
+  .app .page-head { position: sticky; top: 0; z-index: 4; min-height: 52px; margin: 0; padding: 8px 16px; align-items: center; justify-content: flex-start; gap: 10px;
+    background: var(--surface); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .app[data-realm="qiuxiang"] .page-head { border-bottom: 3px double var(--rule, var(--line)); }
+  .app .page-head h1 { font: 600 16px var(--font-serif); letter-spacing: .5px; }
+  .app .page-head p { display: none; }
+  .app .page-head .meta { display: none; }
+  /* 按钮、输入框、分段（主 / 界 / 承） */
+  .app .btn { height: 28px; border-radius: 6px; border-color: var(--field-line); background: var(--surface); color: var(--text); font-size: 13px; cursor: default; }
+  .app .btn:hover { border-color: var(--field-line); background: var(--hover-bg); }
+  .app .btn:active { background: var(--press-bg); }
+  .app .btn.pri { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+  .app .btn.pri:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .app .btn.pri:active { background: var(--accent-press); }
+  .app .btn.danger { color: var(--danger); }
+  .app .btn:focus-visible, .app .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .app input.ipt, .app select.ipt { height: 28px; border-radius: 6px; border-color: var(--field-line); background: var(--surface); color: var(--text); }
+  .app input.ipt::placeholder { color: var(--text-3); }
+  .app input.ipt:focus, .app select.ipt:focus { border-color: var(--accent); box-shadow: none; outline: 2px solid var(--accent); outline-offset: 1px; }
+  .app .seg { background: var(--inset); border: 1px solid var(--line); border-radius: 7px; padding: 2px; }
+  .app .seg button { height: 24px; font-size: 12px; color: var(--text-2); cursor: default; }
+  .app .seg button.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px var(--shadow); }
+  .app .card, .app #list.rows { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 1px 2px var(--shadow); }
+  .app .tag { background: var(--inset); color: var(--text-2); border-radius: 4px; font-weight: 600; font-size: 11.5px; }
+  .app .tag.on { background: var(--ok-bg); color: var(--ok); }
+  .app .tag.view { background: var(--info-bg); color: var(--info); }
+  .app .tag.warn, .app .tag.old { background: var(--warn-bg); color: var(--warn); }
+  .app .tag.dom { background: var(--accent-soft); color: var(--accent); }
+  .app .osic, .app .osic.windows, .app .osic.macos, .app .osic.linux { background: var(--inset); color: var(--text-2); border: 1px solid var(--line); }
+  .app .osic .dot { border-color: var(--surface); background: var(--text-3); }
+  .app .osic .dot.on { background: var(--ok); }
+  .app .empty { background: var(--surface); border-color: var(--line); color: var(--text-3); }
+  .app .empty svg { color: var(--line-strong); }
+  .app .empty h3 { color: var(--text); }
+  .app .stat .n { font: 600 26px var(--font-serif); color: var(--kpi); }
+  .app .stat .ic { background: var(--accent-soft) !important; color: var(--accent) !important; }
+  .app .bar-row .track { background: var(--inset); }
+  .app .bar-row .fill { background: var(--data-1) !important; }   /* 系统分布的分色是行内样式，App 内统一用辅色 */
+  .app #ovOs .bar-row:nth-child(2n) .fill { background: var(--data-2) !important; }
+  .app .mini-row, .app .sec td { border-bottom-color: var(--line); }
+  .app .sec code { background: var(--inset); border-color: var(--line); }
+  .app .copy { color: var(--text-3); } .app .copy:hover { color: var(--accent); background: var(--accent-soft); }
+  .app .tabs button.on { color: var(--accent); border-bottom-color: var(--accent); }
+  .app a { color: var(--link); }
+  .app .hint { background: color-mix(in srgb, var(--text) 85%, transparent); color: var(--surface); }
+  /* 设备页：表格 + 右侧详情（承） */
+  .app #pgDevices .top, .app #pgDevices .tools { display: none; }
+  .app #pgDevices .page-head .search { max-width: 240px; min-width: 160px; }
+  .app #pgDevices .page-head .search svg { top: 6px; }
+  .app #pgDevices .page-head #qcForm { display: flex; gap: 6px; margin-left: auto; }
+  .app #pgDevices .page-head #qcId { width: 180px; height: 28px; font-size: 13px; }
+  .app #pgDevices .page-head #qcForm .btn { height: 28px; }
+  .app #pgDevices .page-head #qcErr { flex-basis: 100%; text-align: right; margin: 0; }
+  .app .split { flex: 1; display: flex; min-height: 0; margin: 0 !important; }
+  .app .split #list { flex: 1; min-width: 0; overflow: auto; background: var(--surface); border: 0; border-radius: 0; box-shadow: none; display: block; }
+  .app .split #list .empty { border: 0; margin: 40px 24px; }
+  .app table.devs { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .app .devs th { position: sticky; top: 0; z-index: 1; background: var(--inset); color: var(--text-2); font-weight: 600; font-size: 12px; text-align: left; height: 30px; padding: 0 12px;
+    border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .app .devs td { height: 38px; padding: 0 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .app .devs tbody tr:hover td { background: var(--hover-bg); }
+  .app .devs tbody tr.sel td { background: var(--accent-soft); }
+  .app .devs tbody tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--mark); }
+  .app .devs tr.off td { color: var(--text-3); }
+  .app .devs .dn { display: flex; align-items: center; gap: 9px; font-weight: 600; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+  .app .devs .dn .osic { width: 24px; height: 24px; border-radius: 6px; } .app .devs .dn .osic svg { width: 14px; height: 14px; }
+  .app .devs .dn .osic .dot { width: 9px; height: 9px; border-width: 2px; }
+  .app .devs .mono, .app .insp .mono { font: 12.5px var(--font-mono); letter-spacing: .3px; }
+  .app .devs .s { color: var(--text-3); }
+  .app .stx { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ok); }
+  .app .stx i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .app .stx.off { color: var(--text-3); } .app .stx.off i { background: transparent; border: 1.5px solid currentColor; }
+  .app .insp { width: 300px; flex-shrink: 0; border-left: 1px solid var(--line); background: var(--surface); overflow: auto; }
+  .app .insp .ih { padding: 22px 18px 16px; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; border-bottom: 1px solid var(--line); }
+  .app .insp .big { width: 56px; height: 56px; border-radius: 14px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; position: relative; }
+  .app .insp .big svg { width: 28px; height: 28px; }
+  .app .insp .big .dot { position: absolute; right: -3px; bottom: -3px; width: 14px; height: 14px; border-radius: 50%; background: var(--text-3); border: 3px solid var(--surface); }
+  .app .insp .big .dot.on { background: var(--ok); }
+  .app .insp h2 { margin: 6px 0 0; font-size: 15px; overflow-wrap: anywhere; }
+  .app .insp .iacts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+  .app .insp .iacts .btn { height: 52px; flex-direction: column; justify-content: center; gap: 3px; font-size: 12px; padding: 0; }
+  .app .insp .iacts .off { grid-column: 1 / -1; color: var(--text-3); text-align: center; font-size: 12px; }
+  .app .insp dl { margin: 0; padding: 12px 18px; display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px 10px; font-size: 12.5px; }
+  .app .insp dt { color: var(--text-3); } .app .insp dd { margin: 0; overflow-wrap: anywhere; }
+  .app .insp .none { padding: 40px 18px; text-align: center; color: var(--text-3); }
+  /* 底部状态栏 */
+  #appSb { display: none; }
+  .app #appSb { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; height: 26px; align-items: center; gap: 16px; padding: 0 14px;
+    border-top: 1px solid var(--line); background: var(--inset); color: var(--text-2); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+  .app #appSb .grow { flex: 1; }
+  @media (max-width: 900px) { .app .insp { display: none; } .app #pgDevices .page-head #qcForm { margin-left: 0; } }
 </style>
 <script>if (/ rdesk-app$/.test(navigator.userAgent)) document.documentElement.classList.add('app');</script>
 </head>
@@ -467,6 +566,77 @@ const store = {
 };
 const filt = { q: '', status: 'all', os: '', dom: '', view: store.get('view', 'grid') };
 
+// ===== rdesk 桌面 App 内：筛选、搜索、快速连接并入工具栏；设备表格右侧加详情栏；底部状态栏 =====
+const isApp = document.documentElement.classList.contains('app');
+let selId = null;
+if (isApp) {
+  const head = $('#pgDevices .page-head');
+  head.append($('#pgDevices .search'), $('#fStatus'), $('#fOs'), $('#fDom'), $('#qcForm'), $('#qcErr'));
+  $('#qcId').placeholder = '输入设备 ID 连接';
+  const split = document.createElement('div');
+  split.className = 'split';
+  $('#list').before(split);
+  const insp = document.createElement('aside');
+  insp.className = 'insp'; insp.id = 'insp'; insp.setAttribute('aria-label', '设备详情');
+  split.append($('#list'), insp);
+}
+function renderSb(on) {
+  const sb = $('#appSb'); if (!sb) return;
+  sb.innerHTML = `<span class="stx"><i></i>已连接</span><span>服务器 ${esc(location.host)}</span><span>共 ${devices.length} 台 · ${on} 在线</span><span class="grow"></span>`
+    + `<span>${esc(me.user || '')}${me.role ? ' · ' + esc(ROLE[me.role] || me.role) : ''}</span>${srv.version ? `<span>服务器 v${esc(srv.version)}</span>` : ''}`;
+}
+const osName = d => esc(OS[d.os] || d.os || '未知') + (d.arch ? ' · ' + esc(d.arch) : '');
+function renderTable(L, list) {
+  L.className = '';
+  if (!list.length) { L.innerHTML = emptyHtml(); renderInsp(null); return; }
+  if (!list.some(d => d.id === selId)) selId = list[0].id;
+  L.innerHTML = `<table class="devs"><thead><tr><th>名称</th><th>设备 ID</th><th>状态</th><th>系统</th><th>版本</th><th>IP</th><th>上线</th></tr></thead><tbody>`
+    + list.map(d => `<tr class="${d.online ? '' : 'off'}${d.id === selId ? ' sel' : ''}" data-id="${esc(d.id)}" title="双击连接">
+      <td><span class="dn"><span class="osic ${esc(d.os)}">${icon(d.os === 'linux' ? 'term' : 'monitor')}<span class="dot ${d.online ? 'on' : ''}"></span></span>${esc(d.name || d.id)}</span></td>
+      <td class="mono">${esc(fmtId(d.id))}</td>
+      <td>${d.online ? '<span class="stx"><i></i>在线</span>' : '<span class="stx off"><i></i>离线</span>'}${d.viewers ? ` <span class="tag view">${d.viewers} 人查看</span>` : ''}</td>
+      <td class="s">${osName(d)}</td>
+      <td>${d.version ? 'v' + esc(d.version) : ''}${isOld(d.version) ? ' <span class="tag old">待升级</span>' : ''}</td>
+      <td class="mono s">${esc(d.addr || '')}</td>
+      <td class="s">${d.online ? ago(d.online_since) : ago(d.last_seen)}</td></tr>`).join('') + '</tbody></table>';
+  L.querySelectorAll('tbody tr').forEach(tr => {
+    tr.onclick = () => {
+      selId = tr.dataset.id;
+      L.querySelectorAll('tr.sel').forEach(x => x.classList.remove('sel'));
+      tr.classList.add('sel');
+      renderInsp(devices.find(d => d.id === selId));
+    };
+    tr.ondblclick = () => {
+      const d = devices.find(x => x.id === tr.dataset.id);
+      if (d && d.online && (d.desktop || d.shell)) connect(d.id, d.name, d.desktop ? 'desktop' : 'shell', d.domain);
+    };
+  });
+  renderInsp(devices.find(d => d.id === selId));
+}
+function renderInsp(d) {
+  const P = $('#insp'); if (!P) return;
+  if (!d) { P.innerHTML = '<div class="none">选择一台设备查看详情</div>'; return; }
+  const acts = d.online
+    ? (d.desktop ? `<button class="btn pri" data-k="desktop" type="button">${icon('monitor')}远程桌面</button>` : '') + (d.shell ? `<button class="btn" data-k="shell" type="button">${icon('term')}终端</button>` : '')
+    : `<div class="off">设备离线</div>${canManage(d) ? `<button class="btn danger" data-rm type="button" style="grid-column:1/-1;height:28px;flex-direction:row">${icon('trash')}从列表移除</button>` : ''}`;
+  P.innerHTML = `<div class="ih"><div class="big">${icon(d.os === 'linux' ? 'term' : 'monitor')}<span class="dot ${d.online ? 'on' : ''}"></span></div>
+      <h2>${esc(d.name || d.id)}</h2>
+      <div style="display:flex;align-items:center;gap:4px"><span class="mono">${esc(fmtId(d.id))}</span><button class="copy" data-copy="${esc(d.id)}" title="复制 ID" type="button">${icon('copy')}</button></div>
+      ${isOld(d.version) ? `<span class="tag old">待升级到 v${esc(srv.version)}</span>` : ''}${d.online && !d.desktop ? '<span class="tag warn">无桌面，仅终端</span>' : ''}</div>
+    <div class="iacts">${acts}</div>
+    <dl><dt>状态</dt><dd>${d.online ? '在线 · 上线于 ' + ago(d.online_since) : '离线 · 最后在线 ' + ago(d.last_seen)}</dd>
+      <dt>系统</dt><dd>${osName(d)}</dd><dt>版本</dt><dd>${d.version ? 'v' + esc(d.version) : '—'}</dd>
+      <dt>IP</dt><dd class="mono">${esc(d.addr || '—')}</dd>
+      ${d.domain ? `<dt>所属域</dt><dd>${esc(d.domain)}</dd>` : ''}${d.node ? `<dt>节点</dt><dd>${esc(d.node)}</dd>` : ''}${d.viewers ? `<dt>查看中</dt><dd>${d.viewers} 人</dd>` : ''}</dl>`;
+  P.querySelectorAll('[data-k]').forEach(b => b.onclick = () => connect(d.id, d.name, b.dataset.k, d.domain));
+  P.querySelector('[data-copy]').onclick = () => { navigator.clipboard?.writeText(d.id); hint('已复制设备 ID'); };
+  const rm = P.querySelector('[data-rm]');
+  if (rm) rm.onclick = async () => {
+    if (!confirm(`从列表移除 ${d.name || d.id}？设备再次上线时会重新出现；要彻底移除请在设备上运行 rdesk-agent uninstall。`)) return;
+    try { await api('/api/devices/remove', { id: d.id, domain: d.domain }); refresh(); } catch (e) { alert(e.message); }
+  };
+}
+
 // ===== 页面切换（#devices / #domain） =====
 const PAGES = ['devices', 'overview', 'clients', 'domain', 'account'];
 let page = 'devices';
@@ -495,6 +665,7 @@ function render() {
   const recent = store.get('recent', []);
   const on = devices.filter(d => d.online).length;
   $('#devCount').innerHTML = `<span>共 ${devices.length} 台</span><span style="color:var(--ok)">● ${on} 在线</span>`;
+  if (isApp) renderSb(on);
   if (page === 'overview') renderOverview();
   if (page === 'clients') renderClients();
   $('#qcList').innerHTML = devices.filter(d => d.online).map(d => `<option value="${esc(fmtId(d.id))}">${esc(d.name)}</option>`).join('');
@@ -515,6 +686,7 @@ function render() {
   list.sort((a, b) => filt.status === 'recent' ? recent.indexOf(a.id) - recent.indexOf(b.id)
     : (b.online - a.online) || String(a.name || a.id).localeCompare(String(b.name || b.id), 'zh'));
   const L = $('#list');
+  if (isApp) return renderTable(L, list);
   L.className = filt.view;
   if (!list.length) { L.innerHTML = emptyHtml(); return; }
   L.innerHTML = list.map(d => {
@@ -1495,5 +1667,6 @@ async function loadSrv() { try { srv = await api('/api/server'); } catch {} }
 Promise.all([loadMe(), loadSrv()]).then(() => { route(); return refresh(); });
 setInterval(() => { if ($('#session').hidden) refresh(); }, 3000);
 </script>
+<footer id="appSb" aria-label="状态栏"></footer>
 </body>
 </html>

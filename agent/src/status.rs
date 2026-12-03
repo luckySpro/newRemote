@@ -379,7 +379,7 @@ mod theme_tests {
     fn realms_complete() {
         let all: Vec<&str> = crate::desktop::REALMS_LIGHT.iter().chain(crate::desktop::REALMS_DARK.iter()).copied().collect();
         for k in &all {
-            let sel = format!(":root[data-realm=\"{k}\"] {{");
+            let sel = format!(":root[data-realm=\"{k}\"], [data-realm-preview=\"{k}\"] {{");
             let block = super::REALMS_CSS.split(&sel).nth(1).unwrap_or_else(|| panic!("缺少色境 {k}"));
             let block = block.split('}').next().unwrap();
             for t in ["--bg:", "--surface:", "--inset:", "--line:", "--text:", "--text-2:", "--text-3:", "--nav-bg:", "--nav-text:", "--nav-muted:",

@@ -15,9 +15,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::webview::{DownloadEvent, NewWindowResponse, WebviewBuilder};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PageLoadPayload, WebviewBuilder};
 use tauri::window::WindowBuilder;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, RunEvent, Url, WebviewUrl, WindowEvent};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, RunEvent, Url, Webview, WebviewUrl, WindowEvent};
 
 const PORT: u16 = 47800;
 const LOCAL: &str = "http://127.0.0.1:47800/";
@@ -107,6 +107,44 @@ fn console_url() -> Option<Url> {
     Url::parse(&format!("{}/", http.trim_end_matches('/'))).ok()
 }
 
+/// 本机设置里的色境（JSON 对象文字，如 {"mode":"follow","fixed":"tianqing",...}）。
+/// 只放行小写字母和 JSON 标点，可直接拼进脚本。
+fn theme_json() -> Option<String> {
+    let (_, body) = local_http("GET", "/config.json")?;
+    let t = body.split("\"theme\":").nth(1)?;
+    let t = &t[..t.find('}')? + 1];
+    t.chars().all(|c| c.is_ascii_lowercase() || "{}\":,".contains(c)).then(|| t.to_string())
+}
+
+/// 把色境同步到一个页面（侧边栏、管理后台）：页面里有 rdeskTheme（theme/realm.js）才生效，旧版服务器的后台忽略
+fn push_theme(v: &Webview, theme: &str) {
+    let _ = v.eval(format!("window.rdeskTheme && rdeskTheme.set({theme})"));
+}
+
+/// 本机页改了色境后：同步到侧边栏和管理后台
+fn sync_theme(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let Some(theme) = theme_json() else { return };
+        for label in ["rail", "console"] {
+            if let Some(v) = app.get_webview(label) {
+                push_theme(&v, &theme);
+            }
+        }
+    });
+}
+
+/// 页面加载完成后同步色境
+fn on_load(v: Webview, p: PageLoadPayload<'_>) {
+    if matches!(p.event(), PageLoadEvent::Finished) {
+        std::thread::spawn(move || {
+            if let Some(theme) = theme_json() {
+                push_theme(&v, &theme);
+            }
+        });
+    }
+}
+
 fn is_local(url: &Url) -> bool {
     url.scheme() == "tauri"
         || url.host_str() == Some("tauri.localhost")
@@ -163,7 +201,7 @@ fn switch(app: &AppHandle, to: &'static str, url: Option<Url>) {
     switch_page(app, to, url, None)
 }
 
-/// 切换页面；page 为远程管理里的子页面（devices / overview / clients / domain / account）
+/// 切换页面；page 为远程管理里的子页面（devices / overview / clients / domain / account），或本机页面里的 settings
 fn switch_page(app: &AppHandle, to: &'static str, url: Option<Url>, page: Option<String>) {
     let app = app.clone();
     // 在独立线程里执行：可能从导航回调里调用，创建子 WebView 要等主线程
@@ -199,6 +237,12 @@ fn switch_page(app: &AppHandle, to: &'static str, url: Option<Url>, page: Option
                 }
             }
         }
+        if to == "local" {
+            // 本机页面分“本机”和“设置”两页
+            if let Some(v) = app.get_webview("local") {
+                let _ = v.eval(format!("window.rdeskShow && rdeskShow({:?})", page.as_deref().unwrap_or("local")));
+            }
+        }
         *app.state::<Active>().0.lock().unwrap() = to;
         layout(&app);
         if let Some(v) = app.get_webview(to) {
@@ -217,6 +261,7 @@ fn add_console(app: &AppHandle, url: Url) -> tauri::Result<()> {
     let size = w.inner_size()?.to_logical::<f64>(w.scale_factor()?);
     let b = WebviewBuilder::new("console", WebviewUrl::External(url))
         .user_agent(&user_agent())
+        .on_page_load(on_load)
         .on_download(|_, ev| {
             if let DownloadEvent::Requested { destination, .. } = ev {
                 if let (Some(dir), Some(name)) = (downloads_dir(), destination.file_name().map(|n| n.to_owned())) {
@@ -239,6 +284,7 @@ fn rail_action(app: &AppHandle, url: &Url) {
     match url.path() {
         "/local" => switch(app, "local", None),
         "/console" => switch(app, "console", None),
+        "/settings" => switch_page(app, "local", None, Some("settings".into())),
         "/quit" => quit_all(app),
         p => {
             if let Some(page) = p.strip_prefix("/console/") {
@@ -272,7 +318,7 @@ fn main() {
 
             let rail_handle = handle.clone();
             window.add_child(
-                WebviewBuilder::new("rail", WebviewUrl::App("rail.html".into())).on_navigation(move |url| {
+                WebviewBuilder::new("rail", WebviewUrl::App("rail.html".into())).on_page_load(on_load).on_navigation(move |url| {
                     if url.host_str() == Some(ACTION_HOST) {
                         rail_action(&rail_handle, url);
                         return false;
@@ -292,6 +338,13 @@ fn main() {
                     .on_navigation(move |url| {
                         if is_local(url) {
                             return true;
+                        }
+                        // 本机页改了色境：https://rdesk.app/theme（被拦截，不会真的访问）
+                        if url.host_str() == Some(ACTION_HOST) {
+                            if url.path() == "/theme" {
+                                sync_theme(&nav_handle);
+                            }
+                            return false;
                         }
                         if url.scheme() == "http" || url.scheme() == "https" {
                             switch(&nav_handle, "console", Some(url.clone()));
