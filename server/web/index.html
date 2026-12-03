@@ -982,9 +982,28 @@ function startShell() {
   term.open($('#term'));
   fit.fit();
   term.focus();
-  term.onData(d => wsSend({ type: 'shell_input', sid: shellSid, data: b64enc(d) }));
+  const guard = shellInputGuard(term);
+  term.onData(d => { guard.sent(); wsSend({ type: 'shell_input', sid: shellSid, data: b64enc(d) }); });
   term.onResize(({ cols, rows }) => wsSend({ type: 'shell_resize', sid: shellSid, cols, rows }));
   wsSend({ type: 'shell_open', sid: shellSid, cols: term.cols, rows: term.rows });
+}
+// Safari / macOS 版 App（WKWebView）偶尔丢 Shift+字母：WebKit 有时不发 keypress，只发 input，
+// 而 xterm 在 Shift 的 keydown 之后、keyup 之前（_keyDownSeen）会把这个 input 当重复忽略（xterm.js #5374）。
+// 补救：xterm 处理完 input 之后看一眼，自上次按键以来没有任何字符发出去，就由我们补发这段文字。
+// 输入法组字中、keyCode 229（输入法自己会补发差异）时不插手，避免重复。
+function shellInputGuard(t) {
+  const ta = t.textarea;
+  let gotData = true, imeKey = false, composing = false;
+  ta.addEventListener('keydown', e => { gotData = false; imeKey = e.keyCode === 229 || e.isComposing; }, true);
+  ta.addEventListener('compositionstart', () => { composing = true; });
+  ta.addEventListener('compositionend', () => { setTimeout(() => { composing = false; }, 0); });
+  // 不用捕获阶段：保证在 xterm 自己的 input 处理（捕获阶段）之后执行
+  ta.addEventListener('input', e => {
+    if (gotData || imeKey || composing || e.isComposing) return;
+    if (e.inputType !== 'insertText' || !e.data) return;
+    t.input(e.data, true);
+  });
+  return { sent() { gotData = true; } };
 }
 function stopShell() {
   if (shellSid) wsSend({ type: 'shell_close', sid: shellSid });
