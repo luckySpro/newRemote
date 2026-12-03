@@ -322,16 +322,26 @@ pub async fn run(raw: &[String]) -> i32 {
     let cluster = (!cfg.cluster_key.is_empty()).then(|| {
         Arc::new(cluster::Cluster::new(&cfg.cluster_key, &cfg.node_name, &cfg.node_url, &cfg.peers))
     });
+    // 后台改过的管理员账号存在同一目录的 admin.json，优先于 -admin-user/-admin-pass
+    let auth = match auth::Auth::new(
+        &cfg.admin_user,
+        &cfg.admin_pass,
+        secret.to_vec(),
+        cfg.no_auth,
+        tls.is_some(),
+        store,
+        cfg.allow_register,
+    )
+    .with_admin_file(std::path::Path::new(&cfg.data).with_file_name("admin.json"))
+    {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
     let app = Arc::new(App {
-        auth: auth::Auth::new(
-            &cfg.admin_user,
-            &cfg.admin_pass,
-            secret.to_vec(),
-            cfg.no_auth,
-            tls.is_some(),
-            store,
-            cfg.allow_register,
-        ),
+        auth,
         hub,
         turn,
         cluster,
