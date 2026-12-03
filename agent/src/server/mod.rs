@@ -210,6 +210,9 @@ pub fn router(app: Arc<App>) -> Router {
             post(auth::handle_login).fallback(method_not_allowed),
         )
         .route("/login.html", get(web::serve))
+        // 色境样式与脚本：登录页也要用（App 内按色境着色），不含任何数据
+        .route("/theme/realms.css", get(web::serve))
+        .route("/theme/realm.js", get(web::serve))
         .merge(domain_api::public_routes())
         .merge(admin)
         .with_state(app)
@@ -317,16 +320,26 @@ pub async fn run(raw: &[String]) -> i32 {
             return 1;
         }
     };
+    // 后台改过的管理员账号存在同一目录的 admin.json，优先于 -admin-user/-admin-pass
+    let auth = match auth::Auth::new(
+        &cfg.admin_user,
+        &cfg.admin_pass,
+        secret.to_vec(),
+        cfg.no_auth,
+        tls.is_some(),
+        store,
+        cfg.allow_register,
+    )
+    .with_admin_file(std::path::Path::new(&cfg.data).with_file_name("admin.json"))
+    {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
     let app = Arc::new(App {
-        auth: auth::Auth::new(
-            &cfg.admin_user,
-            &cfg.admin_pass,
-            secret.to_vec(),
-            cfg.no_auth,
-            tls.is_some(),
-            store,
-            cfg.allow_register,
-        ),
+        auth,
         hub,
         turn,
         cluster,

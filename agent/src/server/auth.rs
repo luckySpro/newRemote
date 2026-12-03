@@ -1,7 +1,11 @@
 //! 会话认证：登录页 + HMAC 签名的 HttpOnly Cookie（载荷 域|用户|过期），失败按 IP 限速。
 //! 域成员每次请求都回查成员表：被移除后会话立即失效，角色变更立即生效。
+//! 系统管理员账号默认取自 -admin-user/-admin-pass；在后台修改后存入数据目录的 admin.json（PBKDF2 哈希），
+//! 此后以该文件为准（删除该文件即恢复为启动参数里的账号）。改用户名/密码后，此前签发的其他会话立即失效。
 
-use super::domain::{normalize_domain_id, DomainStore};
+use super::domain::{
+    check_creds, hash_password, normalize_domain_id, rand_token, DomainError, DomainStore,
+};
 use super::{util, App};
 use axum::{
     body::Bytes,
@@ -12,9 +16,10 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use hmac::{Hmac, Mac};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -41,9 +46,40 @@ impl Identity {
     }
 }
 
-pub struct Auth {
-    user: String,
+/// 系统管理员账号。hash 为空时使用启动参数里的明文密码（pass，不落盘）。
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct AdminAccount {
+    username: String,
+    #[serde(default)]
+    salt: String,
+    #[serde(default)]
+    hash: String,
+    #[serde(default)]
+    updated: String,
+    #[serde(skip)]
     pass: String,
+}
+
+impl AdminAccount {
+    fn check(&self, user: &str, pass: &str) -> bool {
+        let ok_u = util::ct_eq(user.as_bytes(), self.username.as_bytes());
+        let ok_p = if self.hash.is_empty() {
+            !self.pass.is_empty() && util::ct_eq(pass.as_bytes(), self.pass.as_bytes())
+        } else {
+            util::ct_eq(
+                hash_password(pass, &self.salt).as_bytes(),
+                self.hash.as_bytes(),
+            )
+        };
+        ok_u && ok_p
+    }
+}
+
+pub struct Auth {
+    admin: Mutex<AdminAccount>,
+    admin_file: Option<PathBuf>,
+    /// 账号凭据修改时间（"域|用户" → 秒）：早于它签发的会话作废。密钥每次启动随机，故无需持久化。
+    revoked: Mutex<HashMap<String, i64>>,
     secret: Vec<u8>,
     disabled: bool,
     secure: bool, // HTTPS 下 Cookie 加 Secure
@@ -63,8 +99,13 @@ impl Auth {
         allow_register: bool,
     ) -> Self {
         Auth {
-            user: user.into(),
-            pass: pass.into(),
+            admin: Mutex::new(AdminAccount {
+                username: user.into(),
+                pass: pass.into(),
+                ..Default::default()
+            }),
+            admin_file: None,
+            revoked: Mutex::default(),
             secret,
             disabled,
             secure,
@@ -72,6 +113,100 @@ impl Auth {
             domains,
             failures: Mutex::default(),
         }
+    }
+
+    /// 指定 admin.json 路径；文件存在时以其中的账号为准（覆盖启动参数）。
+    pub fn with_admin_file(mut self, path: PathBuf) -> std::result::Result<Self, String> {
+        match std::fs::read(&path) {
+            Ok(b) => {
+                let a: AdminAccount = serde_json::from_slice(&b)
+                    .map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
+                if a.username.is_empty() || a.hash.is_empty() {
+                    return Err(format!("{} 内容不完整", path.display()));
+                }
+                println!(
+                    "后台管理员账号：使用 {}（在后台修改过；删除该文件即恢复为启动参数里的账号）",
+                    path.display()
+                );
+                *self.admin.get_mut().unwrap() = a;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("读取 {} 失败：{e}", path.display())),
+        }
+        self.admin_file = Some(path);
+        Ok(self)
+    }
+
+    pub fn auth_disabled(&self) -> bool {
+        self.disabled
+    }
+
+    /// 校验系统管理员账号（可能做 PBKDF2，较慢，宜在阻塞线程调用）。
+    pub fn check_admin(&self, user: &str, pass: &str) -> bool {
+        let a = self.admin.lock().unwrap().clone();
+        a.check(user, pass)
+    }
+
+    /// 系统管理员修改用户名和/或密码（须验证当前密码），返回新用户名。new_user/new_pass 为空表示不改。
+    pub fn update_admin(
+        &self,
+        cur_user: &str,
+        old: &str,
+        new_user: &str,
+        new_pass: &str,
+    ) -> std::result::Result<String, DomainError> {
+        if !self.check_admin(cur_user, old) {
+            return Err(DomainError::BadLogin);
+        }
+        let name = if new_user.is_empty() {
+            cur_user
+        } else {
+            new_user
+        };
+        // 密码为空时只校验用户名格式
+        check_creds(
+            name,
+            if new_pass.is_empty() {
+                "--------"
+            } else {
+                new_pass
+            },
+        )?;
+        let mut next = self.admin.lock().unwrap().clone();
+        next.username = name.to_string();
+        if !new_pass.is_empty() {
+            next.salt = rand_token(16);
+            next.hash = hash_password(new_pass, &next.salt);
+        } else if next.hash.is_empty() {
+            // 只改用户名：把启动参数里的密码也转成哈希一起落盘
+            next.salt = rand_token(16);
+            next.hash = hash_password(&next.pass, &next.salt);
+        }
+        next.pass.clear();
+        next.updated = util::rfc3339(std::time::SystemTime::now());
+        if let Some(p) = &self.admin_file {
+            let b = serde_json::to_vec_pretty(&next).map_err(|_| DomainError::Io)?;
+            util::write_private(p, &b).map_err(|e| {
+                eprintln!("保存管理员账号失败：{e}");
+                DomainError::Io
+            })?;
+        }
+        let mut a = self.admin.lock().unwrap();
+        if !util::ct_eq(a.username.as_bytes(), cur_user.as_bytes()) {
+            return Err(DomainError::BadLogin); // 并发修改
+        }
+        *a = next;
+        drop(a);
+        self.revoke("", cur_user);
+        Ok(name.to_string())
+    }
+
+    /// 让某账号此前签发的会话全部失效（改名、改密码后调用，随后给当前会话重新签发 Cookie）。
+    pub fn revoke(&self, domain: &str, user: &str) {
+        self.revoked
+            .lock()
+            .unwrap()
+            .insert(format!("{domain}|{user}"), util::unix_now());
     }
 
     fn sign(&self, payload: &str) -> String {
@@ -88,7 +223,12 @@ impl Auth {
     }
 
     /// 校验 Cookie 值（签名与过期），返回 (域, 用户)。
+    #[cfg(test)]
     pub fn verify(&self, value: &str, now: i64) -> Option<(String, String)> {
+        self.verify_exp(value, now).map(|(d, u, _)| (d, u))
+    }
+
+    fn verify_exp(&self, value: &str, now: i64) -> Option<(String, String, i64)> {
         let (p, sig) = value.split_once('.')?;
         if !util::ct_eq(sig.as_bytes(), self.sign(p).as_bytes()) {
             return None;
@@ -98,7 +238,8 @@ impl Auth {
         let [domain, user, exp] = parts[..] else {
             return None;
         };
-        (now < exp.parse::<i64>().ok()?).then(|| (domain.to_string(), user.to_string()))
+        let exp = exp.parse::<i64>().ok()?;
+        (now < exp).then(|| (domain.to_string(), user.to_string(), exp))
     }
 
     /// 解析请求的会话。
@@ -110,8 +251,25 @@ impl Auth {
                 role: "system".into(),
             });
         }
-        let (domain, user) = self.verify(&cookie(headers, COOKIE_NAME)?, util::unix_now())?;
+        let (domain, user, exp) =
+            self.verify_exp(&cookie(headers, COOKIE_NAME)?, util::unix_now())?;
+        if let Some(t) = self
+            .revoked
+            .lock()
+            .unwrap()
+            .get(&format!("{domain}|{user}"))
+        {
+            if exp - SESSION_TTL < *t {
+                return None;
+            }
+        }
         let role = if domain.is_empty() {
+            if !util::ct_eq(
+                user.as_bytes(),
+                self.admin.lock().unwrap().username.as_bytes(),
+            ) {
+                return None; // 管理员已改名，旧用户名的会话失效
+            }
             "system".to_string()
         } else {
             self.domains.role(&domain, &user)?
@@ -230,9 +388,12 @@ pub async fn handle_login(
             serde_json::json!({"ok": true}),
         );
     }
-    let ok_u = util::ct_eq(req.username.as_bytes(), a.user.as_bytes());
-    let ok_p = !a.pass.is_empty() && util::ct_eq(req.password.as_bytes(), a.pass.as_bytes());
-    if !(ok_u && ok_p) {
+    let app2 = app.clone();
+    let (u, p) = (req.username.clone(), req.password);
+    let ok = tokio::task::spawn_blocking(move || app2.auth.check_admin(&u, &p))
+        .await
+        .unwrap_or(false);
+    if !ok {
         a.fail(&ip);
         tokio::time::sleep(Duration::from_millis(500)).await;
         return json_err(StatusCode::UNAUTHORIZED, "用户名或密码错误");
@@ -315,6 +476,33 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(a.identity(&h), None, "成员表中不存在的用户会话无效");
+    }
+
+    #[test]
+    fn admin_file_persist() {
+        let dir = std::env::temp_dir().join(format!("rdesk-admin-{}", rand_token(6)));
+        let path = dir.join("admin.json");
+        let a = auth(7).with_admin_file(path.clone()).unwrap();
+        assert!(a.check_admin("admin", "pw"));
+        assert!(!path.exists(), "未修改时不写文件");
+        // 只改用户名：启动参数里的密码一并转为哈希保存
+        assert_eq!(a.update_admin("admin", "pw", "root", ""), Ok("root".into()));
+        assert!(a.check_admin("root", "pw") && !a.check_admin("admin", "pw"));
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("\"pw\""), "不得保存明文密码");
+        assert_eq!(
+            a.update_admin("root", "bad", "", "password9"),
+            Err(DomainError::BadLogin)
+        );
+        assert_eq!(
+            a.update_admin("root", "pw", "", "password9"),
+            Ok("root".into())
+        );
+        // 重启：文件里的账号覆盖启动参数
+        let b = auth(8).with_admin_file(path.clone()).unwrap();
+        assert!(b.check_admin("root", "password9"));
+        assert!(!b.check_admin("admin", "pw"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

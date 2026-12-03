@@ -41,7 +41,7 @@ agent/             Rust：一体化二进制 rdesk-agent（feature agent = 被�
   src/shell.rs     portable-pty 远程终端
   src/stats.rs     远程状态统计（采集/编码耗时、帧率、码率、RTT、丢包）、系统版本、本机状态数据
   src/perm.rs      macOS 辅助功能/屏幕录制权限检测与“打开设置”（POST /permission）
-  src/status.rs    本机状态页 127.0.0.1:47800（status.html）与 `rdesk-agent status`；桌面模式另有 /config.json、POST /config、POST /quit（须带 X-Rdesk: 1）
+  src/status.rs    本机状态页 127.0.0.1:47800（status.html）与 `rdesk-agent status`；桌面模式另有 /config.json、POST /config、POST /quit（须带 X-Rdesk: 1）、POST /theme（色境设置）；/theme/realms.css、/theme/realm.js 与管理后台共用 server/web/theme/（app/ui/theme/ 是同内容副本，测试检查一致）
   src/desktop.rs   桌面版：不带参数双击或 `desktop` 子命令 → 后台运行 + 浏览器打开本机页面（服务器设置存 desktop.json、开机自启、退出）
   src/bin/rdesk-desktop.rs  Windows 无控制台窗口启动器（安装包快捷方式与开机启动项指向它）
   src/service.rs   开机自启：Linux systemd（root=系统服务/普通用户=用户服务）、macOS LaunchAgent、Windows 登录计划任务
@@ -106,4 +106,5 @@ CI 全平台编译通过（服务端 5 平台 + 客户端 win-x64/linux-x64,arm6
 - 管理后台网页（`server/web/`）编译期内嵌进 Rust 二进制：改了网页必须重新编译
 - **不要提交**：`logs/`（含云端凭证）、`deploy/`、`*.pem`、构建产物（见 `.gitignore`）
 - 服务端启动：`rdesk-agent server [参数]`（或把瘦服务端命名为 rdesk-server 直接运行），参数：`-agent-token(可空) -admin-pass -public-ip -turn-port(3478) -relay-ports(49160-49200) -data(域数据) -allow-register -no-auth(仅测试)`；云防火墙放行 TCP 8080、UDP 3478、UDP 49160-49200
+- 后台账号：`POST /api/account{old,username,password}` 改自己的用户名/密码（系统管理员与域成员通用，旧会话失效）；系统管理员改过后存于 `-data` 同目录 `admin.json`（PBKDF2），优先于 `-admin-user/-admin-pass`，删除该文件即恢复启动参数账号
 - 服务端测试：`cd agent && cargo test server::`（含从 Go 版 domain_test.go 移植的 HTTP 端到端用例）；Go 版 `cd server && go test ./...` 仍保留到阶段 6

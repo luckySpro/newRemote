@@ -1,0 +1,157 @@
+/* rdesk 色境令牌（鉴色·色境 v3，八套中国传统色整体配色）。
+ * 来源：lucky-rust-fullstack 技能 references/jianse-realms.css；色名见注释，取自 nevertoday/zhongguo-traditional-colors。
+ * 用法：<html data-realm="tianqing|...">，由 /theme/realm.js 按设置（固定一套 / 跟随系统浅深各一套）写入。
+ * 页面与组件只写语义令牌：底 --bg、承 --surface/--inset、界 --line、框 --nav-*、主 --accent、辅 --data-1、--data-2、--link、
+ * 点 --point/--mark（≤5%）、状态 --ok/--warn/--danger/--info（各带 -bg）、字 --text/--text-2/--text-3。
+ * [data-realm-preview] 让任意元素按某套色境着色（设置里的色境预览卡片）。
+ * 选择器用 :root[data-realm]，优先级高于页面自己的 :root 变量（管理后台 App 内样式靠它覆盖旧变量）。
+ * 本文件同时存在于 server/web/theme/ 与 app/ui/theme/，内容必须一致（agent 测试会检查）。 */
+
+/* 宣纸（浅，默认）：汉白玉底 · 苍筤主色 */
+:root[data-realm="xuanzhi"], [data-realm-preview="xuanzhi"] {
+  color-scheme: light;
+  --bg: #F8F4ED; --surface: #FFFEF8; --inset: #F5F0E6; --line: #DAD4CB;      /* 汉白玉 象牙白 米白 浅灰 */
+  --text: #1D1B1C; --text-2: #3B3A3E; --text-3: #424B50;                     /* 墨色 松烟墨 鸦青 */
+  --nav-bg: #F5F0E6; --nav-text: #3B3A3E; --nav-muted: #424B50; --nav-line: #DAD4CB;
+  --nav-active-bg: #EEF7F2; --nav-active-text: #2E5D4A;                       /* 月白 苍筤 */
+  --accent: #2E5D4A; --on-accent: #FFFEF8; --accent-soft: #EEF7F2;           /* 苍筤 象牙白 月白 */
+  --data-1: #2E5D4A; --data-2: #806332; --link: #2A3C5C;                      /* 苍筤 苍黄 黛蓝 */
+  --point: #806332; --seal: #2E5D4A; --kpi: #1D1B1C; --eyebrow: #806332;      /* 苍黄 */
+  --ok: #2E5D4A;     --ok-bg: #EEF7F2;      /* 苍筤 / 月白 */
+  --warn: #806332;   --warn-bg: #F9F4DC;    /* 苍黄 / 乳白 */
+  --danger: #9E2F2F; --danger-bg: #F2CAC9;  /* 汉绣红 / 淡绯 */
+  --info: #2A3C5C;   --info-bg: #E6F2FF;    /* 黛蓝 / 东方既白 */
+}
+/* 天青·汝窑（浅）：霜色底，黛青导航框住冷釉，靛青主色，铁足暖褐做点缀 */
+:root[data-realm="tianqing"], [data-realm-preview="tianqing"] {
+  --logo-bg: #E8F4F8; --logo-fg: #2A475F;
+  color-scheme: light;
+  --bg: #E8F4F8; --surface: #F0F8FF; --inset: #F2F3F4; --line: #D0DFE6;      /* 霜色 玉色 霜白 远天蓝 */
+  --text: #0F1A20; --text-2: #2B3A4F; --text-3: #2B3A4F;                     /* 墨黑 玄青 */
+  --nav-bg: #2A475F; --nav-text: #D8E3E7; --nav-muted: #C6D7DB; --nav-line: #3B5670; /* 黛青 云峰白 月白天青 */
+  --nav-active-bg: #1A3A5F; --nav-active-text: #F0F8FF;                       /* 青黛 玉色 */
+  --accent: #1661AB; --on-accent: #F0F8FF; --accent-soft: #E6F2FF;           /* 靛青 玉色 东方既白 */
+  --data-1: #1661AB; --data-2: #63BBD0; --link: #15559A;                      /* 靛青 霁青 海涛蓝 */
+  --point: #C1651A; --seal: #8B5D33; --kpi: #0F1A20; --eyebrow: #8B5D33;      /* 槟榔综 皮弁 */
+  --ok: #2E5D4A;     --ok-bg: #EEF7F2;      /* 苍筤 / 月白 */
+  --warn: #8B5D33;   --warn-bg: #F9F4DC;    /* 皮弁 / 乳白 */
+  --danger: #9E2F2F; --danger-bg: #F2CAC9;  /* 汉绣红 / 淡绯 */
+  --info: #15559A;   --info-bg: #E6F2FF;    /* 海涛蓝 / 东方既白 */
+}
+/* 秋香·古籍（浅）：粉白纸色，秋香双线，檀褐主色，朱砂只用于印章 */
+:root[data-realm="qiuxiang"], [data-realm-preview="qiuxiang"] {
+  --logo-bg: #D92121; --logo-fg: #FFFEF9;
+  color-scheme: light;
+  --bg: #FBF2E3; --surface: #FFFEF9; --inset: #FBECDE; --line: #DAD4CB;      /* 粉白 雪白 荷花白 浅灰 */
+  --text: #2E2014; --text-2: #553B18; --text-3: #553B18;                     /* 缁絇繶纯 焦茶绿 */
+  --nav-bg: #FBECDE; --nav-text: #2E2014; --nav-muted: #553B18; --nav-line: #DAD4CB;
+  --nav-active-bg: #FFFEF9; --nav-active-text: #8E443D;                       /* 雪白 檀褐 */
+  --accent: #8E443D; --on-accent: #FFFEF9; --accent-soft: #F9F4DC;           /* 檀褐 雪白 乳白 */
+  --data-1: #8E443D; --data-2: #3B818C; --link: #2E5D8C;                      /* 檀褐 蜻蜓蓝 石青 */
+  --point: #D92121; --seal: #D92121; --kpi: #2E2014; --eyebrow: #8E443D;      /* 朱砂红 */
+  --rule: #C3B787;                                                            /* 秋香：标题双线 */
+  --ok: #2E5D4A;     --ok-bg: #EEF7F2;
+  --warn: #806332;   --warn-bg: #F9F4DC;
+  --danger: #9E2F2F; --danger-bg: #F2CAC9;
+  --info: #2E5D8C;   --info-bg: #E6F2FF;    /* 石青 / 东方既白 */
+}
+/* 竹月（浅）：月白底，苍绿导航，深绿主色，藕丝与葡萄酒红取互补 */
+:root[data-realm="zhuyue"], [data-realm-preview="zhuyue"] {
+  --logo-bg: #EEF7F2; --logo-fg: #0D5E3A;
+  color-scheme: light;
+  --bg: #EEF7F2; --surface: #FFFEF9; --inset: #E8F4F0; --line: #DFECD5;      /* 月白 雪白 白雪藤 艾背绿 */
+  --text: #141E1B; --text-2: #2E4B3A; --text-3: #2E4B3A;                     /* 莽丛绿 墨玉 */
+  --nav-bg: #223E36; --nav-text: #DFECD5; --nav-muted: #DFECD5; --nav-line: #2E4B3A; /* 苍绿 艾背绿 */
+  --nav-active-bg: #1A3B2E; --nav-active-text: #EEF7F2;                       /* 墨绿 月白 */
+  --accent: #0D5E3A; --on-accent: #FFFEF9; --accent-soft: #E2F0CB;           /* 深绿 雪白 霜地 */
+  --data-1: #0D5E3A; --data-2: #D8B0C8; --link: #0D5E3A;                      /* 深绿 藕丝 */
+  --point: #D8B0C8; --seal: #0D5E3A; --kpi: #0D5E3A; --eyebrow: #62102E;      /* 藕丝 葡萄酒红 */
+  --ok: #0D5E3A;     --ok-bg: #E2F0CB;      /* 深绿 / 霜地 */
+  --warn: #806332;   --warn-bg: #F9F4DC;
+  --danger: #9E2F2F; --danger-bg: #F2CAC9;
+  --info: #2A3C5C;   --info-bg: #E6F2FF;
+}
+/* 藕荷（浅）：浅杏粉底，海象紫导航，绛紫主色，亚丁绿与青矾绿取互补 */
+:root[data-realm="ouhe"], [data-realm-preview="ouhe"] {
+  --logo-bg: #F8EBE6; --logo-fg: #8E354A;
+  color-scheme: light;
+  --bg: #F5E6E0; --surface: #F8F4F0; --inset: #F0D9D0; --line: #F2CAC9;      /* 浅杏粉 荼蘼白 杏粉 淡绯 */
+  --text: #2B1216; --text-2: #4B1E2F; --text-3: #4B1E2F;                     /* 李紫 海象紫 */
+  --nav-bg: #4B1E2F; --nav-text: #F8EBE6; --nav-muted: #E6D2D5; --nav-line: #5D3131; /* 海象紫 草珠红 蓟粉红 貂紫 */
+  --nav-active-bg: #8E354A; --nav-active-text: #F8EBE6;                       /* 绛紫 */
+  --accent: #8E354A; --on-accent: #F8F4F0; --accent-soft: #FEDBE1;           /* 绛紫 荼蘼白 藕粉 */
+  --data-1: #8E354A; --data-2: #428675; --link: #2E5A6F;                      /* 绛紫 亚丁绿 黛青山 */
+  --point: #2C9678; --seal: #8E354A; --kpi: #8E354A; --eyebrow: #2E5A6F;      /* 青矾绿 */
+  --ok: #2E5A6F;     --ok-bg: #E8F4F0;      /* 黛青山 / 白雪藤 */
+  --warn: #806332;   --warn-bg: #F9F4DC;
+  --danger: #9E2F2F; --danger-bg: #F8F4F0;
+  --info: #2E5A6F;   --info-bg: #E6F2FF;
+}
+/* 黛夜·青灯（深）：墨黑底，暗蓝导航，秋波蓝主色，缃绮灯火做点缀，浅绛取冷暖对照 */
+:root[data-realm="daiye"], [data-realm-preview="daiye"] {
+  --logo-bg: #F8C471; --logo-fg: #0F1A20;
+  color-scheme: dark;
+  --bg: #0F1A20; --surface: #1C2938; --inset: #142334; --line: #2B333E;      /* 墨黑 鸽蓝 钢青 青灰 */
+  --text: #E8F4F8; --text-2: #D8E3E7; --text-3: #86A1A7;                     /* 霜色 云峰白 蟹壳青 */
+  --nav-bg: #101F30; --nav-text: #D8E3E7; --nav-muted: #86A1A7; --nav-line: #1C2938; /* 暗蓝 */
+  --nav-active-bg: #1C2938; --nav-active-text: #E8F4F8;
+  --accent: #8ABCD1; --on-accent: #0F1A20; --accent-soft: #21373D;           /* 秋波蓝 墨黑 灰蓝 */
+  --data-1: #8ABCD1; --data-2: #D9A594; --link: #8ABCD1;                      /* 秋波蓝 浅绛 */
+  --point: #F8C471; --seal: #F8C471; --kpi: #F8C471; --eyebrow: #F8C471;      /* 缃绮 */
+  --ok: #7BC092;     --ok-bg: #1A3B32;      /* 梅子青 / 深海绿 */
+  --warn: #F8C471;   --warn-bg: #4D4030;    /* 缃绮 / 淡松烟 */
+  --danger: #F2B9B2; --danger-bg: #481E1C;  /* 粉红 / 豆沙 */
+  --info: #8ABCD1;   --info-bg: #21373D;    /* 秋波蓝 / 灰蓝 */
+}
+/* 墨竹（深）：莽丛绿底，梅子青主色，山黎豆红与樱粉取冷暖对照 */
+:root[data-realm="mozhu"], [data-realm-preview="mozhu"] {
+  --logo-bg: #7BC092; --logo-fg: #141E1B;
+  color-scheme: dark;
+  --bg: #141E1B; --surface: #223E36; --inset: #1A3B32; --line: #2E4B3A;      /* 莽丛绿 苍绿 深海绿 墨玉 */
+  --text: #EEF7F2; --text-2: #DFECD5; --text-3: #A0D6B4;                     /* 月白 艾背绿 松花绿 */
+  --nav-bg: #15231B; --nav-text: #DFECD5; --nav-muted: #A0D6B4; --nav-line: #223E36; /* 云杉绿 */
+  --nav-active-bg: #223E36; --nav-active-text: #EEF7F2;
+  --accent: #7BC092; --on-accent: #141E1B; --accent-soft: #1A3B32;           /* 梅子青 莽丛绿 深海绿 */
+  --data-1: #7BC092; --data-2: #C27C88; --link: #7BC092;                      /* 梅子青 山黎豆红 */
+  --point: #F7B7C5; --seal: #A0D6B4; --kpi: #7BC092; --eyebrow: #F7B7C5;      /* 樱粉 松花绿 */
+  --ok: #7BC092;     --ok-bg: #1A3B32;
+  --warn: #F8C471;   --warn-bg: #4D4030;
+  --danger: #F2B9B2; --danger-bg: #481E1C;
+  --info: #C3D7DF;   --info-bg: #21373D;    /* 井天蓝 / 灰蓝 */
+}
+/* 绛夜（深）：李紫底，樱粉主色，天水碧与蓝绿在酒红底上取互补 */
+:root[data-realm="jiangye"], [data-realm-preview="jiangye"] {
+  --logo-bg: #F7B7C5; --logo-fg: #2B1216;
+  color-scheme: dark;
+  --bg: #2B1216; --surface: #382129; --inset: #30161C; --line: #4C1F24;      /* 李紫 磨石紫 卵石紫 葡萄紫 */
+  --text: #F8EBE6; --text-2: #E6D2D5; --text-3: #E6D2D5;                     /* 草珠红 蓟粉红 */
+  --nav-bg: #2D0C13; --nav-text: #E6D2D5; --nav-muted: #E6D2D5; --nav-line: #382129; /* 茄皮紫 */
+  --nav-active-bg: #382129; --nav-active-text: #F8EBE6;
+  --accent: #F7B7C5; --on-accent: #2B1216; --accent-soft: #381924;           /* 樱粉 李紫 檀紫 */
+  --data-1: #F7B7C5; --data-2: #AED9D4; --link: #AED9D4;                      /* 樱粉 天水碧 */
+  --point: #12A182; --seal: #F7B7C5; --kpi: #F7B7C5; --eyebrow: #AED9D4;      /* 蓝绿 */
+  --ok: #B2F0D9;     --ok-bg: #1A3B32;      /* 浅薄荷绿 / 深海绿 */
+  --warn: #F8C471;   --warn-bg: #4D4030;
+  --danger: #F2B9B2; --danger-bg: #4C1F24;  /* 粉红 / 葡萄紫 */
+  --info: #AED9D4;   --info-bg: #21373D;    /* 天水碧 / 灰蓝 */
+}
+/* 派生量：只由上面的令牌混出，不另立颜色 */
+:root[data-realm], [data-realm-preview] {
+  --mark: var(--point);
+  --line-strong: color-mix(in srgb, var(--text) 28%, var(--surface));
+  --line-soft: color-mix(in srgb, var(--line) 55%, var(--surface));
+  --field-line: color-mix(in srgb, var(--text-3) 65%, var(--surface));   /* 输入框边框，对承色 ≥ 3:1 */
+  --hover-bg: color-mix(in srgb, var(--text) 6%, var(--surface));
+  --press-bg: color-mix(in srgb, var(--text) 12%, var(--surface));
+  --accent-hover: color-mix(in srgb, var(--accent) 88%, var(--text));
+  --accent-press: color-mix(in srgb, var(--accent) 76%, var(--text));
+  --shadow: color-mix(in srgb, var(--text) 10%, transparent);
+  --mask: color-mix(in srgb, var(--text) 40%, transparent);
+  --nav-hover: color-mix(in srgb, var(--nav-text) 9%, var(--nav-bg));
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", "Noto Sans CJK SC", sans-serif;
+  --font-serif: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", serif;
+  --font-mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+/* 竹月的藕丝点缀对承色不足 3:1，选中标记改用深绿印色（须在上面的通用 --mark 之后） */
+:root[data-realm="zhuyue"], [data-realm-preview="zhuyue"] { --mark: var(--seal); }
+:root[data-realm] ::selection { background: var(--accent-soft); color: var(--text); }

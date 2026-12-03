@@ -12,7 +12,9 @@
 //!   POST /api/domain/members/remove  {username}              移除成员
 //!   POST /api/domain/members/role    {username,role}         调整角色（仅所有者）
 //!   POST /api/domain/enroll/rotate                           轮换设备注册令牌
-//!   POST /api/password               {old,new}               域成员修改自己的密码
+//!   POST /api/password               {old,new}               域成员修改自己的密码（旧接口，保留兼容）
+//!   POST /api/account                {old,username,password} 修改自己的用户名和/或密码（系统管理员与域成员都可用；
+//!                                                            空值表示不改，须验证当前密码，成功后重新签发 Cookie）
 //!   GET  /api/domains                                        系统管理员：所有域
 //!   POST /api/domains/delete         {id}                    系统管理员：删除域
 
@@ -107,6 +109,7 @@ pub fn admin_routes() -> Router<Arc<App>> {
         .route("/api/domain/members/role", any(handle_set_role))
         .route("/api/domain/enroll/rotate", any(handle_rotate))
         .route("/api/password", any(handle_password))
+        .route("/api/account", any(handle_account))
         .route("/api/domains", any(handle_domains))
         .route("/api/domains/delete", any(handle_delete_domain))
 }
@@ -372,6 +375,77 @@ async fn handle_password(
     match blocking(move || store.change_password(&id.domain, &id.user, &req.old, &req.new)).await {
         Ok(()) => ok(),
         Err(DomainError::BadLogin) => json_err(StatusCode::FORBIDDEN, "原密码错误"),
+        Err(e) => store_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct AccountReq {
+    #[serde(default)]
+    old: String,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+}
+
+async fn handle_account(
+    State(app): Shared,
+    Extension(id): Extension<Identity>,
+    ConnectInfo(Peer(peer)): ConnectInfo<Peer>,
+    method: Method,
+    body: Bytes,
+) -> Response {
+    let req: AccountReq = match decode_post(&method, &body) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    if app.auth.auth_disabled() {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "服务端以 -no-auth 运行，无账号可改",
+        );
+    }
+    let new_user = req.username.trim().to_string();
+    let new_user = if new_user == id.user {
+        String::new()
+    } else {
+        new_user
+    };
+    if new_user.is_empty() && req.password.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "没有要修改的内容");
+    }
+    let ip = peer.ip().to_string();
+    if app.auth.too_many(&ip) {
+        return json_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "失败次数过多，请 10 分钟后再试",
+        );
+    }
+    let (a, who, old, pass) = (app.clone(), id.clone(), req.old, req.password);
+    let r = blocking(move || {
+        if who.is_system() {
+            a.auth.update_admin(&who.user, &old, &new_user, &pass)
+        } else {
+            let name =
+                a.auth
+                    .domains
+                    .update_account(&who.domain, &who.user, &old, &new_user, &pass)?;
+            a.auth.revoke(&who.domain, &who.user);
+            Ok(name)
+        }
+    })
+    .await;
+    match r {
+        Ok(name) => ok_with_cookie(
+            app.auth.session_cookie(&id.domain, &name),
+            json!({"ok": true, "user": name}),
+        ),
+        Err(DomainError::BadLogin) => {
+            app.auth.fail(&ip);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            json_err(StatusCode::FORBIDDEN, "当前密码错误")
+        }
         Err(e) => store_err(e),
     }
 }

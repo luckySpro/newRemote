@@ -30,6 +30,54 @@ pub struct Settings {
     pub access: String,
     #[serde(default)]
     pub autostart: bool,
+    /// 界面色境（八套配色）：固定一套，或跟随系统浅色、深色各选一套。本机页、App 侧边栏、管理后台共用
+    #[serde(default)]
+    pub theme: Theme,
+}
+
+/// 浅色色境（与 server/web/theme/realm.js 一致）
+pub const REALMS_LIGHT: [&str; 5] = ["xuanzhi", "tianqing", "qiuxiang", "zhuyue", "ouhe"];
+/// 深色色境
+pub const REALMS_DARK: [&str; 3] = ["daiye", "mozhu", "jiangye"];
+
+/// 色境设置；空值表示默认（跟随系统，浅色天青、深色黛夜）
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct Theme {
+    /// follow（跟随系统）或 fixed（固定一套）
+    #[serde(default)]
+    pub mode: String,
+    /// 固定时用哪一套
+    #[serde(default)]
+    pub fixed: String,
+    /// 跟随系统时浅色用哪一套
+    #[serde(default)]
+    pub light: String,
+    /// 跟随系统时深色用哪一套
+    #[serde(default)]
+    pub dark: String,
+}
+
+impl Theme {
+    /// 补全默认值、丢掉不认识的取值
+    pub fn normalized(&self) -> Theme {
+        let known = |k: &str| REALMS_LIGHT.contains(&k) || REALMS_DARK.contains(&k);
+        Theme {
+            mode: if self.mode == "fixed" { "fixed" } else { "follow" }.into(),
+            fixed: if known(&self.fixed) { self.fixed.clone() } else { "tianqing".into() },
+            light: if REALMS_LIGHT.contains(&self.light.as_str()) { self.light.clone() } else { "tianqing".into() },
+            dark: if REALMS_DARK.contains(&self.dark.as_str()) { self.dark.clone() } else { "daiye".into() },
+        }
+    }
+
+    /// 从页面提交的 JSON 解析；取值不认识时报错
+    pub fn parse(v: &serde_json::Value) -> Result<Theme, String> {
+        let get = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        let t = Theme { mode: get("mode"), fixed: get("fixed"), light: get("light"), dark: get("dark") };
+        if t.normalized() != t {
+            return Err("色境设置不正确".into());
+        }
+        Ok(t)
+    }
 }
 
 impl Settings {
@@ -391,11 +439,26 @@ mod tests {
             name: "n".into(),
             access: "ask".into(),
             autostart: true,
+            theme: Theme::default(),
         };
         save(&s).unwrap();
         assert_eq!(load(), s);
         assert!(load().configured());
         std::env::remove_var("RDESK_DESKTOP_CONFIG");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn theme_defaults_and_validation() {
+        let d = Theme::default().normalized();
+        assert_eq!((d.mode.as_str(), d.fixed.as_str(), d.light.as_str(), d.dark.as_str()), ("follow", "tianqing", "tianqing", "daiye"));
+        let ok = serde_json::json!({"mode": "fixed", "fixed": "jiangye", "light": "qiuxiang", "dark": "mozhu"});
+        assert_eq!(Theme::parse(&ok).unwrap().fixed, "jiangye");
+        // 浅色位置填深色色境、未知名字都拒绝
+        assert!(Theme::parse(&serde_json::json!({"mode": "follow", "fixed": "tianqing", "light": "daiye", "dark": "daiye"})).is_err());
+        assert!(Theme::parse(&serde_json::json!({"mode": "fixed", "fixed": "x", "light": "tianqing", "dark": "daiye"})).is_err());
+        // 旧版 desktop.json 没有 theme 字段也能读
+        let s: Settings = serde_json::from_str(r#"{"server":"ws://h","token":"t"}"#).unwrap();
+        assert_eq!(s.theme.normalized(), d);
     }
 }

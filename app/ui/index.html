@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <title>rdesk</title>
+<script src="theme/realm.js"></script>
+<link rel="stylesheet" href="theme/realms.css">
 <style>
-  :root { color-scheme: light dark; }
-  body { margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center; font: 14px -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; background: #f3f5f9; color: #687083; }
-  @media (prefers-color-scheme: dark) { body { background: #0f1218; color: #9099aa; } }
-  .spin { width: 28px; height: 28px; border: 3px solid #d5dae3; border-top-color: #2563eb; border-radius: 50%; margin: 0 auto 12px; animation: s 1s linear infinite; }
+  body { margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center; font: 13px var(--font-sans); background: var(--bg); color: var(--text-2); }
+  .spin { width: 28px; height: 28px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; margin: 0 auto 12px; animation: s 1s linear infinite; }
   @keyframes s { to { transform: rotate(360deg); } }
   .box { text-align: center; }
 </style>

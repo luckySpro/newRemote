@@ -838,3 +838,63 @@ async fn cluster_admin_api() {
     assert!(tokio_tungstenite::connect_async(format!("ws://{}/ws/node?key={key}", a.addr)).await.is_err());
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// 色境样式与脚本不用登录也能取到（登录页要用），其它网页文件仍需登录
+#[tokio::test(flavor = "multi_thread")]
+async fn theme_files_public() {
+    let e = env(false).await;
+    let mut c = Client::default();
+    assert_eq!(c.get(e.addr, "/theme/realms.css").await.0, 200);
+    assert_eq!(c.get(e.addr, "/theme/realm.js").await.0, 200);
+    assert_ne!(c.get(e.addr, "/vendor/xterm.js").await.0, 200);
+}
+
+/// 后台修改用户名和密码：系统管理员与域成员；须验证当前密码，旧会话失效，当前会话换新 Cookie。
+#[tokio::test]
+async fn http_account_update() {
+    use serde_json::json;
+    let e = env(true).await;
+    let a = e.addr;
+    let mut sys = Client::default();
+    assert_eq!(sys.post(a, "/api/login", json!({"username": "admin", "password": "adminpass"})).await.0, 200);
+    let mut sys_other = Client::default();
+    sys_other.post(a, "/api/login", json!({"username": "admin", "password": "adminpass"})).await;
+    // 当前密码错误 / 无修改内容 / 新密码过短
+    assert_eq!(sys.post(a, "/api/account", json!({"old": "nope", "username": "root"})).await.0, 403);
+    assert_eq!(sys.post(a, "/api/account", json!({"old": "adminpass", "username": "admin"})).await.0, 400);
+    assert_eq!(sys.post(a, "/api/account", json!({"old": "adminpass", "password": "short"})).await.0, 400);
+    assert_eq!(sys.get(a, "/api/account").await.0, 405);
+    // 同时改用户名和密码
+    let (code, out) = sys.post(a, "/api/account", json!({"old": "adminpass", "username": "root", "password": "newadminpass"})).await;
+    assert_eq!(code, 200, "{out}");
+    assert_eq!(out["user"], "root");
+    let (code, me) = sys.get(a, "/api/me").await;
+    assert_eq!((code, me["user"].as_str(), me["role"].as_str()), (200, Some("root"), Some("system")));
+    assert_eq!(sys_other.get(a, "/api/me").await.0, 401, "其他旧会话应失效");
+    assert_eq!(Client::default().post(a, "/api/login", json!({"username": "admin", "password": "adminpass"})).await.0, 401);
+    assert_eq!(Client::default().post(a, "/api/login", json!({"username": "root", "password": "newadminpass"})).await.0, 200);
+    // 只改密码
+    assert_eq!(sys.post(a, "/api/account", json!({"old": "newadminpass", "password": "thirdpass1"})).await.0, 200);
+    assert_eq!(sys.get(a, "/api/me").await.0, 200);
+    assert_eq!(Client::default().post(a, "/api/login", json!({"username": "root", "password": "thirdpass1"})).await.0, 200);
+
+    // 域成员改名改密码
+    let mut owner = Client::default();
+    owner.post(a, "/api/register", json!({"domain": "acme", "username": "boss", "password": "password1"})).await;
+    let mut owner2 = Client::default();
+    owner2.post(a, "/api/login", json!({"domain": "acme", "username": "boss", "password": "password1"})).await;
+    let (code, out) = owner.post(a, "/api/account", json!({"old": "password1", "username": "chief", "password": "password2"})).await;
+    assert_eq!(code, 200, "{out}");
+    let (_, me) = owner.get(a, "/api/me").await;
+    assert_eq!((me["user"].as_str(), me["role"].as_str()), (Some("chief"), Some("owner")));
+    assert_eq!(owner2.get(a, "/api/me").await.0, 401);
+    assert_eq!(owner.get(a, "/api/domain").await.0, 200);
+    assert_eq!(Client::default().post(a, "/api/login", json!({"domain": "acme", "username": "chief", "password": "password2"})).await.0, 200);
+    // 只改密码，旧会话也失效
+    let mut owner3 = Client::default();
+    owner3.post(a, "/api/login", json!({"domain": "acme", "username": "chief", "password": "password2"})).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert_eq!(owner.post(a, "/api/account", json!({"old": "password2", "password": "password3"})).await.0, 200);
+    assert_eq!(owner.get(a, "/api/me").await.0, 200);
+    assert_eq!(owner3.get(a, "/api/me").await.0, 401);
+}
