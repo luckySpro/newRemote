@@ -140,6 +140,12 @@ jobs:
       # ---- 桌面 App（Tauri，app/）：rdesk-agent 作为随包程序装在一起 ----
       - name: desktop app
         shell: bash
+        env:
+          # 可选：Mac 固定签名证书（base64 的 p12、密码、证书名称）。配了就用它签 rdesk 和 rdesk-agent，
+          # 替换新版后“辅助功能 / 屏幕录制”授权不丢；没配就沿用临时签名（signingIdentity "-"）
+          APPLE_CERTIFICATE: ${{ startsWith(matrix.name, 'darwin') && secrets.MACOS_SIGN_P12 || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ startsWith(matrix.name, 'darwin') && secrets.MACOS_SIGN_PASSWORD || '' }}
+          MACOS_SIGN_IDENTITY: ${{ startsWith(matrix.name, 'darwin') && secrets.MACOS_SIGN_IDENTITY || '' }}
         run: |
           ver=$(grep -m1 '^version' agent/Cargo.toml | cut -d'"' -f2)
           appver=$(grep -m1 '^version' app/src-tauri/Cargo.toml | cut -d'"' -f2)
@@ -153,7 +159,14 @@ jobs:
           mkdir -p app/src-tauri/binaries
           cp agent/target/${{ matrix.target }}/release/rdesk-agent${{ matrix.ext }} app/src-tauri/binaries/rdesk-agent-${{ matrix.target }}${{ matrix.ext }}
           cd app
-          npx -y @tauri-apps/cli@2.13.0 build --target ${{ matrix.target }} --bundles $bundles
+          sign=()
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$MACOS_SIGN_IDENTITY" ]; then
+            echo "使用固定证书签名：$MACOS_SIGN_IDENTITY"
+            sign=(--config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$MACOS_SIGN_IDENTITY\"}}}")
+          else
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
+          fi
+          npx -y @tauri-apps/cli@2.13.0 build --target ${{ matrix.target }} --bundles $bundles "${sign[@]}"
           b=src-tauri/target/${{ matrix.target }}/release/bundle
           mkdir -p ../desktop
           case "${{ matrix.name }}" in
