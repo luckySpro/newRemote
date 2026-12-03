@@ -43,7 +43,8 @@ fn store_err(e: DomainError) -> Response {
     use DomainError::*;
     let code = match e {
         Forbidden | OwnerImmortal => StatusCode::FORBIDDEN,
-        NoDomain | NoUser => StatusCode::NOT_FOUND,
+        NoDomain | NoUser | NoRequest => StatusCode::NOT_FOUND,
+        TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
         DomainExists | UserExists => StatusCode::CONFLICT,
         BadDomainId | BadUsername | WeakPassword | BadInvite | BadRole | BadLogin | BadJoinCode
         | TooManyCodes => {
@@ -111,6 +112,8 @@ pub fn admin_routes() -> Router<Arc<App>> {
         .route("/api/domain/enroll/rotate", any(handle_rotate))
         .route("/api/domain/joincodes", any(handle_create_join_code))
         .route("/api/domain/joincodes/revoke", any(handle_revoke_join_code))
+        .route("/api/domain/requests/approve", any(handle_approve_request))
+        .route("/api/domain/requests/reject", any(handle_reject_request))
         .route("/api/password", any(handle_password))
         .route("/api/account", any(handle_account))
         .route("/api/domains", any(handle_domains))
@@ -230,6 +233,7 @@ async fn handle_domain(State(app): Shared, Extension(id): Extension<Identity>) -
     if is_admin {
         out["invites"] = json!(v.invites);
         out["join_codes"] = json!(v.join_codes);
+        out["join_requests"] = json!(v.join_requests);
         if let Ok(tok) = app.auth.domains.enroll_token(&id.domain, &id.user) {
             out["enroll_token"] = json!(tok);
         }
@@ -308,6 +312,26 @@ async fn handle_revoke_join_code(
         Err(e) => return e,
     };
     result(app.auth.domains.revoke_join_code(&id.domain, &id.user, &req.id))
+}
+
+async fn decide_request(app: Arc<App>, id: Identity, method: Method, body: Bytes, approve: bool) -> Response {
+    if let Some(r) = not_system(&id) {
+        return r;
+    }
+    let req: IdReq = match decode_post(&method, &body) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    result(app.auth.domains.decide_request(&id.domain, &id.user, &req.id, approve))
+}
+
+/// 批准设备加入申请：客户端随即取到设备注册令牌并接入本域
+async fn handle_approve_request(State(app): Shared, Extension(id): Extension<Identity>, method: Method, body: Bytes) -> Response {
+    decide_request(app, id, method, body, true).await
+}
+
+async fn handle_reject_request(State(app): Shared, Extension(id): Extension<Identity>, method: Method, body: Bytes) -> Response {
+    decide_request(app, id, method, body, false).await
 }
 
 #[derive(Deserialize, Default)]
