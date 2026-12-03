@@ -15,21 +15,26 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::webview::{DownloadEvent, NewWindowResponse, WebviewBuilder};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PageLoadPayload, WebviewBuilder};
 use tauri::window::WindowBuilder;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, RunEvent, Url, WebviewUrl, WindowEvent};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, RunEvent, Url, Webview, WebviewUrl, WindowEvent};
 
 const PORT: u16 = 47800;
 const LOCAL: &str = "http://127.0.0.1:47800/";
 /// 本机页面据此识别自己运行在 App 里（隐藏网页里的“退出”等）
 const UA_MARK: &str = "rdesk-app";
 /// 左侧导航栏宽度（逻辑像素）
-const RAIL: f64 = 76.0;
+const RAIL: f64 = 210.0;
 /// 导航栏的动作地址（被拦截，不会真的访问）
 const ACTION_HOST: &str = "rdesk.app";
 
 /// 当前显示的页面："local" 或 "console"
 struct Active(Mutex<&'static str>);
+
+/// 远程管理要切到的子页面（devices / overview …），等管理后台页面加载完成后再切过去（show_page_js）。
+/// 不把 #页面 写进 WebView 加载的地址：macOS 上 WKWebView 由 App 发起的加载走 HTTP 代理（如 Clash）时，
+/// 会把 #片段 一起发给服务器，服务器把 “/#devices” 当成路径，已登录时回 404 page not found。
+struct ConsolePage(Mutex<Option<String>>);
 
 fn agent_path() -> std::path::PathBuf {
     let exe = std::env::current_exe().unwrap_or_default();
@@ -98,11 +103,99 @@ fn ensure_agent() {
 fn console_url() -> Option<Url> {
     let (_, body) = local_http("GET", "/config.json")?;
     let server = json_str(&body, "server")?;
+    // 可填多台服务器（逗号分隔），管理后台打开第一台
+    let server = server.split(',').next().unwrap_or("").trim().to_string();
     if server.is_empty() {
         return None;
     }
     let http = server.replacen("wss://", "https://", 1).replacen("ws://", "http://", 1);
     Url::parse(&format!("{}/", http.trim_end_matches('/'))).ok()
+}
+
+/// 本机设置里的色境（JSON 对象文字，如 {"mode":"follow","fixed":"tianqing",...}）。
+/// 只放行小写字母和 JSON 标点，可直接拼进脚本。
+fn theme_json() -> Option<String> {
+    let (_, body) = local_http("GET", "/config.json")?;
+    let t = body.split("\"theme\":").nth(1)?;
+    let t = &t[..t.find('}')? + 1];
+    t.chars().all(|c| c.is_ascii_lowercase() || "{}\":,".contains(c)).then(|| t.to_string())
+}
+
+/// 把色境同步到一个页面（侧边栏、管理后台）：页面里有 rdeskTheme（theme/realm.js）才生效，旧版服务器的后台忽略
+fn push_theme(v: &Webview, theme: &str) {
+    let _ = v.eval(format!("window.rdeskTheme && rdeskTheme.set({theme})"));
+}
+
+/// 本机页改了色境后：同步到侧边栏和管理后台
+fn sync_theme(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let Some(theme) = theme_json() else { return };
+        for label in ["rail", "console"] {
+            if let Some(v) = app.get_webview(label) {
+                push_theme(&v, &theme);
+            }
+        }
+    });
+}
+
+/// 页面加载完成后同步色境
+fn on_load(v: Webview, p: PageLoadPayload<'_>) {
+    if matches!(p.event(), PageLoadEvent::Finished) {
+        std::thread::spawn(move || {
+            if let Some(theme) = theme_json() {
+                push_theme(&v, &theme);
+            }
+        });
+    }
+}
+
+/// 管理后台加载：记日志（排查用）；加载完成时同步色境，有待切换的子页面且已进入后台主页（不是登录页）时切过去。
+/// 兜底：仍显示服务器的“404 page not found”时（10 秒内最多一次）回到后台首页，首页加随机参数绕过缓存
+fn on_console_load(v: Webview, p: PageLoadPayload<'_>) {
+    log_console(&v, &format!("{:?} {}", p.event(), p.url()));
+    if matches!(p.event(), PageLoadEvent::Finished) {
+        if p.url().path() == "/" {
+            let page = v.app_handle().state::<ConsolePage>().0.lock().unwrap().take();
+            if let Some(page) = page {
+                let _ = v.eval(show_page_js(&page));
+            }
+        }
+        let _ = v.eval(
+            "(function(){try{var t=(document.body&&document.body.innerText||'').trim();\
+             if(!/^404 page not found/.test(t))return;var k='rdesk404',n=Date.now(),l=+sessionStorage.getItem(k)||0;\
+             if(n-l<10000)return;sessionStorage.setItem(k,n);location.replace(location.origin+'/?r='+n+location.hash);}catch(e){}})()",
+        );
+    }
+    on_load(v, p)
+}
+
+/// 切换管理后台子页面的脚本：用 history.replaceState 改 #片段再发 hashchange（页面按 hash 路由）。
+/// 不直接写 location.hash：App 发起加载的页面里改 hash，WKWebView 会当成一次新的加载，又把 #片段 发给服务器
+fn show_page_js(page: &str) -> String {
+    format!(
+        "history.replaceState(history.state, '', '#' + {page:?}); window.dispatchEvent(new HashChangeEvent('hashchange'))"
+    )
+}
+
+/// 去掉地址里的 #片段（见 ConsolePage）；返回去掉的片段
+fn take_fragment(u: &mut Url) -> Option<String> {
+    let f = u.fragment().filter(|f| !f.is_empty()).map(str::to_string);
+    u.set_fragment(None);
+    f
+}
+
+/// 追加一行到 App 日志目录下的 console.log（超过 256 KB 清空重写）
+fn log_console(v: &Webview, line: &str) {
+    let Ok(dir) = v.app_handle().path().app_log_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("console.log");
+    let big = std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false);
+    let f = std::fs::OpenOptions::new().create(true).write(true).append(!big).truncate(big).open(&path);
+    if let Ok(mut f) = f {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = writeln!(f, "{secs} {line}");
+    }
 }
 
 fn is_local(url: &Url) -> bool {
@@ -158,12 +251,21 @@ fn layout(app: &AppHandle) {
 
 /// 切换到某个页面（"local" / "console"）
 fn switch(app: &AppHandle, to: &'static str, url: Option<Url>) {
+    switch_page(app, to, url, None)
+}
+
+/// 切换页面；page 为远程管理里的子页面（devices / overview / clients / domain / account），或本机页面里的 settings
+fn switch_page(app: &AppHandle, to: &'static str, url: Option<Url>, page: Option<String>) {
     let app = app.clone();
     // 在独立线程里执行：可能从导航回调里调用，创建子 WebView 要等主线程
     std::thread::spawn(move || {
         if to == "console" {
             let url = match url.or_else(console_url) {
-                Some(u) => u,
+                Some(mut u) => {
+                    let frag = take_fragment(&mut u);
+                    *app.state::<ConsolePage>().0.lock().unwrap() = page.clone().or(frag);
+                    u
+                }
                 None => {
                     if let Some(v) = app.get_webview("local") {
                         let _ = v.eval("alert('请先在“服务器设置”里填写服务器地址')");
@@ -175,6 +277,12 @@ fn switch(app: &AppHandle, to: &'static str, url: Option<Url>) {
                 Some(v) => {
                     if v.url().map(|u| u.origin() != url.origin()).unwrap_or(true) {
                         let _ = v.navigate(url);
+                    } else if v.url().map(|u| u.path() == "/").unwrap_or(false) {
+                        // 已在同一服务器的后台主页：直接切页面；在登录页时留到登录后（见 on_console_load）
+                        let pending = app.state::<ConsolePage>().0.lock().unwrap().take();
+                        if let Some(p) = pending {
+                            let _ = v.eval(show_page_js(&p));
+                        }
                     }
                 }
                 None => {
@@ -185,13 +293,20 @@ fn switch(app: &AppHandle, to: &'static str, url: Option<Url>) {
                 }
             }
         }
+        if to == "local" {
+            // 本机页面分“本机”和“设置”两页
+            if let Some(v) = app.get_webview("local") {
+                let _ = v.eval(format!("window.rdeskShow && rdeskShow({:?})", page.as_deref().unwrap_or("local")));
+            }
+        }
         *app.state::<Active>().0.lock().unwrap() = to;
         layout(&app);
         if let Some(v) = app.get_webview(to) {
             let _ = v.set_focus();
         }
         if let Some(r) = app.get_webview("rail") {
-            let _ = r.eval(format!("setActive('{to}')"));
+            let id = page.as_deref().unwrap_or(to);
+            let _ = r.eval(format!("setActive({:?})", id));
         }
         show_window(&app);
     });
@@ -202,6 +317,7 @@ fn add_console(app: &AppHandle, url: Url) -> tauri::Result<()> {
     let size = w.inner_size()?.to_logical::<f64>(w.scale_factor()?);
     let b = WebviewBuilder::new("console", WebviewUrl::External(url))
         .user_agent(&user_agent())
+        .on_page_load(on_console_load)
         .on_download(|_, ev| {
             if let DownloadEvent::Requested { destination, .. } = ev {
                 if let (Some(dir), Some(name)) = (downloads_dir(), destination.file_name().map(|n| n.to_owned())) {
@@ -224,8 +340,15 @@ fn rail_action(app: &AppHandle, url: &Url) {
     match url.path() {
         "/local" => switch(app, "local", None),
         "/console" => switch(app, "console", None),
+        "/settings" => switch_page(app, "local", None, Some("settings".into())),
         "/quit" => quit_all(app),
-        _ => {}
+        p => {
+            if let Some(page) = p.strip_prefix("/console/") {
+                if !page.is_empty() && page.chars().all(|c| c.is_ascii_lowercase()) {
+                    switch_page(app, "console", None, Some(page.to_string()));
+                }
+            }
+        }
     }
 }
 
@@ -234,21 +357,25 @@ fn main() {
         // 再次打开 App（双击图标、开始菜单）：只把已有窗口调到前面
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app)))
         .manage(Active(Mutex::new("local")))
+        .manage(ConsolePage(Mutex::new(None)))
         .setup(|app| {
             // 开机自启时带 --hidden：只在托盘 / 菜单栏运行，不弹窗口
             let hidden = std::env::args().any(|a| a == "--hidden");
             let handle = app.handle().clone();
-            let window = WindowBuilder::new(app, "main")
+            let builder = WindowBuilder::new(app, "main")
                 .title("rdesk")
-                .inner_size(1180.0, 780.0)
-                .min_inner_size(640.0, 480.0)
-                .visible(!hidden)
-                .build()?;
+                .inner_size(1200.0, 780.0)
+                .min_inner_size(760.0, 500.0)
+                .visible(!hidden);
+            // macOS：隐藏标题栏，红绿灯按钮浮在侧边栏左上角，整体像原生程序（侧边栏顶部可拖动窗口）
+            #[cfg(target_os = "macos")]
+            let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+            let window = builder.build()?;
             let size = window.inner_size()?.to_logical::<f64>(window.scale_factor()?);
 
             let rail_handle = handle.clone();
             window.add_child(
-                WebviewBuilder::new("rail", WebviewUrl::App("rail.html".into())).on_navigation(move |url| {
+                WebviewBuilder::new("rail", WebviewUrl::App("rail.html".into())).on_page_load(on_load).on_navigation(move |url| {
                     if url.host_str() == Some(ACTION_HOST) {
                         rail_action(&rail_handle, url);
                         return false;
@@ -268,6 +395,13 @@ fn main() {
                     .on_navigation(move |url| {
                         if is_local(url) {
                             return true;
+                        }
+                        // 本机页改了色境：https://rdesk.app/theme（被拦截，不会真的访问）
+                        if url.host_str() == Some(ACTION_HOST) {
+                            if url.path() == "/theme" {
+                                sync_theme(&nav_handle);
+                            }
+                            return false;
                         }
                         if url.scheme() == "http" || url.scheme() == "https" {
                             switch(&nav_handle, "console", Some(url.clone()));

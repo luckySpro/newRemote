@@ -734,6 +734,16 @@ fn cluster_flags_need_key() {
     assert_eq!(cluster::normalize_url("https://r.example.com"), "wss://r.example.com");
 }
 
+/// 色境样式与脚本不用登录也能取到（登录页要用），其它网页文件仍需登录
+#[tokio::test(flavor = "multi_thread")]
+async fn theme_files_public() {
+    let e = env(false).await;
+    let mut c = Client::default();
+    assert_eq!(c.get(e.addr, "/theme/realms.css").await.0, 200);
+    assert_eq!(c.get(e.addr, "/theme/realm.js").await.0, 200);
+    assert_ne!(c.get(e.addr, "/vendor/xterm.js").await.0, 200);
+}
+
 /// 后台修改用户名和密码：系统管理员与域成员；须验证当前密码，旧会话失效，当前会话换新 Cookie。
 #[tokio::test]
 async fn http_account_update() {

@@ -4,86 +4,181 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>rdesk 本机状态</title>
+<script src="/theme/realm.js"></script>
+<link rel="stylesheet" href="/theme/realms.css">
 <style>
-  :root { --accent: #2563eb; --bg: #f3f5f9; --panel: #fff; --line: #e6e9ef; --text: #1c2333; --sub: #687083; --faint: #9aa1b0; --ok: #16a34a; --ok-soft: #e7f7ec; --bad: #dc2626; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #0f1218; --panel: #171b23; --line: #262c38; --text: #e3e7ee; --sub: #9099aa; --faint: #626b7c; --ok-soft: #12351f; } }
+  /* 桌面程序版式：顶部工具栏 + 满宽内容 + 右侧“控制端”栏 + 底部状态栏。
+     颜色只用色境语义令牌（/theme/realms.css）：底 --bg、承 --surface/--inset、界 --line、主 --accent、点 --mark、状态、字 */
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
-  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 40px; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  .sub { color: var(--sub); margin: 0 0 18px; font-size: 13px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 14px; overflow: hidden; }
-  .did { font: 600 20px/1.2 Menlo, Consolas, monospace; letter-spacing: 1px; }
-  .card.live { border-color: var(--bad); }
-  .card .tag { background: var(--bad); color: #fff; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 10px; }
-  #kick { margin-left: auto; border: 0; background: var(--bad); color: #fff; font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 7px; cursor: pointer; }
-  #kick:disabled { opacity: .6; cursor: default; }
-  .perm { margin-left: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px; cursor: pointer; }
-  .card h2 { font-size: 14px; margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
-  dl { margin: 0; padding: 10px 16px; display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 7px 10px; border-bottom: 1px solid var(--line); }
-  dl:last-child { border-bottom: 0; }
-  dt { color: var(--sub); } dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  .na { color: var(--faint); }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); display: inline-block; }
-  .dot.on { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body { margin: 0; font: 13px/1.45 var(--font-sans); background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+  svg { width: 16px; height: 16px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  code, .mono { font-family: var(--font-mono); font-size: 12px; }
+  .win { height: 100vh; display: flex; flex-direction: column; min-height: 0; }
+  /* 工具栏 */
+  .tb { height: 52px; flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
+  :root[data-realm="qiuxiang"] .tb { border-bottom: 3px double var(--rule, var(--line)); }
+  .tb h1 { margin: 0; font: 600 16px var(--font-serif); letter-spacing: .5px; white-space: nowrap; }
+  .tb .sub { color: var(--text-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .grow { flex: 1; }
+  /* 按钮 */
+  .btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--field-line); background: var(--surface); color: var(--text);
+    font: inherit; font-size: 13px; cursor: default; white-space: nowrap; text-decoration: none; }
+  .btn:hover { background: var(--hover-bg); }
+  .btn:active { background: var(--press-bg); }
+  .btn.pri { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+  .btn.pri:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn.pri:active { background: var(--accent-press); border-color: var(--accent-press); }
+  .btn.danger { color: var(--danger); }
+  .btn.icon { width: 28px; padding: 0; justify-content: center; }
+  .btn:disabled { opacity: .4; pointer-events: none; }
+  .btn:focus-visible, .seg button:focus-visible, .rcard:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .seg { display: inline-flex; background: var(--inset); border: 1px solid var(--line); border-radius: 7px; padding: 2px; }
+  .seg button { border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: 12px; height: 24px; padding: 0 12px; border-radius: 5px; cursor: default; }
+  .seg button.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px var(--shadow); }
+  /* 内容区 */
+  .content { flex: 1; display: flex; min-height: 0; }
+  .page { flex: 1; min-width: 0; overflow: auto; padding: 20px 24px 28px; display: flex; flex-direction: column; gap: 16px; }
+  .hero { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; display: flex; align-items: center; gap: 24px; flex-wrap: wrap; box-shadow: 0 1px 2px var(--shadow); }
+  .hero .idb { display: flex; flex-direction: column; gap: 6px; min-width: 260px; }
+  .lab { font-size: 12px; color: var(--text-3); }
+  .did { display: flex; align-items: center; gap: 10px; }
+  .did b { font: 600 30px/1.1 var(--font-mono); letter-spacing: 2px; color: var(--kpi); font-variant-numeric: tabular-nums; user-select: all; }
+  .seal { width: 4px; height: 26px; border-radius: 2px; background: var(--mark); flex-shrink: 0; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; flex: 1; align-items: center; }
+  .pill, .tag { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: 11px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .pill i, .st i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .ok-t { background: var(--ok-bg); color: var(--ok); }
+  .warn-t { background: var(--warn-bg); color: var(--warn); }
+  .bad-t { background: var(--danger-bg); color: var(--danger); }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+  .sect { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .sect h3 { margin: 0 4px; font-size: 12px; color: var(--text-3); font-weight: 600; letter-spacing: .5px; display: flex; align-items: center; gap: 8px; }
+  .box { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .row { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 6px 14px; border-bottom: 1px solid var(--line); }
+  .row:last-child { border-bottom: 0; }
+  .row .k { width: 96px; color: var(--text-2); flex-shrink: 0; }
+  .row .v { flex: 1; min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+  .ok { color: var(--ok); font-weight: 600; } .err { color: var(--danger); } .na { color: var(--text-3); }
+  .st { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ok); }
+  .st.off { color: var(--text-3); } .st.off i { background: transparent; border: 1.5px solid currentColor; }
   .bars { display: inline-flex; align-items: flex-end; gap: 3px; height: 16px; }
   .bars i { width: 4px; border-radius: 1px; background: var(--line); }
   .bars i:nth-child(1) { height: 5px; } .bars i:nth-child(2) { height: 9px; } .bars i:nth-child(3) { height: 12px; } .bars i:nth-child(4) { height: 16px; }
-  .bars.q4 i, .bars.q3 i:nth-child(-n+3) { background: #16a34a; } .bars.q2 i:nth-child(-n+2) { background: #d97706; } .bars.q1 i:nth-child(1) { background: #dc2626; }
-  .empty { padding: 28px 16px; text-align: center; color: var(--sub); }
-  .err { color: var(--bad); }
-  /* 桌面版：设置与操作 */
-  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin: -6px 0 16px; }
-  .btn { border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 7px; cursor: pointer; text-decoration: none; }
-  .btn:hover { border-color: var(--sub); }
-  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn:disabled { opacity: .6; cursor: default; }
-  form.setup { padding: 14px 16px; display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px 12px; align-items: center; }
-  form.setup label { color: var(--sub); }
-  form.setup input[type=text], form.setup input[type=password], form.setup select { width: 100%; font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--text); }
-  form.setup input:focus, form.setup select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
-  form.setup .hint { grid-column: 2; color: var(--faint); font-size: 12px; margin-top: -6px; }
+  .bars.q4 i, .bars.q3 i:nth-child(-n+3) { background: var(--ok); } .bars.q2 i:nth-child(-n+2) { background: var(--warn); } .bars.q1 i:nth-child(1) { background: var(--danger); }
+  /* 右侧：控制端 */
+  .insp { width: 300px; flex-shrink: 0; border-left: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; min-height: 0; }
+  .insp.live { box-shadow: inset 3px 0 0 var(--danger); }
+  .insp .ih { height: 44px; flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 0 14px; border-bottom: 1px solid var(--line); font-weight: 600; }
+  .insp .list { flex: 1; overflow: auto; }
+  .vw { padding: 10px 14px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+  .vw b { font-weight: 600; } .vw span { color: var(--text-3); font-size: 12px; }
+  .insp .foot { padding: 12px 14px; border-top: 1px solid var(--line); }
+  .insp .foot .btn { width: 100%; justify-content: center; }
+  .empty { padding: 28px 16px; text-align: center; color: var(--text-3); display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .empty svg { width: 28px; height: 28px; color: var(--line-strong); }
+  /* 设置页 */
+  form.setup { padding: 14px; display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px 12px; align-items: center; }
+  form.setup label { color: var(--text-2); }
+  .ipt, form.setup input[type=text], form.setup input[type=password], form.setup select, select.ipt { width: 100%; height: 30px; font: inherit; padding: 0 9px; border: 1px solid var(--field-line); border-radius: 6px; background: var(--surface); color: var(--text); }
+  select.ipt { width: auto; min-width: 200px; }
+  .ipt:focus, form.setup input:focus, form.setup select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  input[type=checkbox] { accent-color: var(--accent); }
+  form.setup .hint { grid-column: 2; color: var(--text-3); font-size: 11px; margin-top: -4px; overflow-wrap: anywhere; }
   form.setup .actions { grid-column: 2; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .welcome { padding: 14px 16px 0; color: var(--sub); }
-  .msg { font-size: 13px; } .msg.ok { color: var(--ok); }
-  @media (max-width: 520px) { form.setup { grid-template-columns: 1fr; } form.setup .hint, form.setup .actions { grid-column: 1; } }
+  .welcome { padding: 14px 14px 0; color: var(--text-2); }
+  .msg { font-size: 12px; } .msg.ok { color: var(--ok); } .msg.err { color: var(--danger); }
+  .rc { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .rcard { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 0; overflow: hidden; text-align: left; font: inherit; color: var(--text); cursor: default; display: flex; flex-direction: column; }
+  .rcard.on { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .mini { display: flex; height: 76px; background: var(--bg); }
+  .mini .mn { width: 30%; background: var(--nav-bg); border-right: 1px solid var(--nav-line); padding: 8px 6px; display: flex; flex-direction: column; gap: 4px; }
+  .mini .mn i { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--nav-text) 35%, var(--nav-bg)); }
+  .mini .mn i.a { background: var(--nav-active-text); }
+  .mini .mc { flex: 1; padding: 8px; display: flex; }
+  .mini .ms { flex: 1; background: var(--surface); border: 1px solid var(--line); border-radius: 5px; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .mini .ms i { height: 5px; border-radius: 3px; background: var(--line); }
+  .mini .mb { display: flex; gap: 4px; margin-top: auto; } .mini .mb b { height: 10px; width: 28px; border-radius: 3px; background: var(--accent); } .mini .mb u { height: 10px; width: 10px; border-radius: 50%; background: var(--mark); }
+  .rmeta { padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--line); }
+  .rmeta b { font: 600 13px var(--font-serif); } .rmeta b small { font: 11px var(--font-sans); color: var(--text-3); margin-left: 4px; }
+  .rmeta span { font-size: 11.5px; color: var(--text-3); }
+  /* 状态栏 */
+  .sb { height: 26px; flex-shrink: 0; display: flex; align-items: center; gap: 16px; padding: 0 14px; border-top: 1px solid var(--line); background: var(--inset); color: var(--text-2); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+  .sb .st { font-size: 11.5px; }
+  @media (max-width: 980px) { .grid2 { grid-template-columns: minmax(0, 1fr); } .rc { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 760px) {
+    .content { flex-direction: column; overflow: auto; } .page { overflow: visible; } .insp { width: auto; border-left: 0; border-top: 1px solid var(--line); }
+    .tb .sub { display: none; } .did b { font-size: 24px; }
+    form.setup { grid-template-columns: 1fr; } form.setup .hint, form.setup .actions { grid-column: 1; }
+  }
 </style>
 </head>
 <body>
-<main>
-  <h1 id="title">本机远程状态</h1>
-  <p class="sub" id="subtitle">rdesk 客户端在本机提供的只读页面，每秒刷新。命令行可用 <code>rdesk-agent status</code> 查看同样的内容。</p>
-  <div id="desk" hidden>
-    <div class="bar">
-      <a class="btn" id="console" target="_blank" rel="noopener" hidden>打开管理控制台</a>
-      <button class="btn" id="toggle-setup" type="button">服务器设置</button>
-      <button class="btn" id="quit" type="button">退出 rdesk</button>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
+</svg>
+<div class="win">
+  <header class="tb">
+    <h1 id="title">本机</h1><span class="sub" id="subtitle">rdesk 客户端在本机提供的页面，每秒刷新。命令行可用 rdesk-agent status 查看同样的内容。</span>
+    <span class="grow"></span>
+    <div class="seg" id="setTabs" role="tablist" aria-label="设置分类" hidden><button data-tab="look" class="on" role="tab">外观</button><button data-tab="server" role="tab">服务器</button></div>
+    <a class="btn" id="console" target="_blank" rel="noopener" hidden>打开管理控制台</a>
+    <button class="btn" id="toggle-setup" type="button" hidden><svg><use href="#i-gear"/></svg>设置</button>
+    <button class="btn" id="back" type="button" hidden>返回本机</button>
+    <button class="btn" id="quit" type="button" hidden>退出 rdesk</button>
+  </header>
+  <div class="content">
+    <!-- 本机 -->
+    <div class="page" id="pg-local">
+      <section class="hero" id="hero" aria-label="本机设备 ID"><div class="empty">正在读取…</div></section>
+      <div class="grid2" id="groups"></div>
+      <div id="streams" class="grid2"></div>
     </div>
-    <div class="card" id="setup-card" hidden>
-      <h2 id="setup-title">服务器设置</h2>
-      <div class="welcome" id="welcome" hidden>欢迎使用 rdesk。填写服务器地址和设备注册令牌（在管理后台“客户端”页可以找到），这台电脑就能被远程管理。</div>
-      <form class="setup" id="setup" autocomplete="off">
-        <label for="f-server">服务器地址</label>
-        <input type="text" id="f-server" placeholder="例如 http://1.2.3.4:8080 或 wss://rdesk.example.com；多台服务器用逗号分隔" required>
-        <label for="f-token">设备注册令牌</label>
-        <input type="password" id="f-token" placeholder="">
-        <label for="f-name">设备名称</label>
-        <input type="text" id="f-name" placeholder="留空使用本机机器名" maxlength="64">
-        <label for="f-access">被控策略</label>
-        <select id="f-access">
-          <option value="auto">自动允许（有人连接时通知）</option>
-          <option value="ask">每次需本机确认</option>
-          <option value="deny">禁止远程控制</option>
-        </select>
-        <label for="f-autostart">开机自动启动</label>
-        <div><input type="checkbox" id="f-autostart"> <label for="f-autostart" style="color:inherit">登录后在后台自动运行 rdesk</label></div>
-        <div class="actions"><button class="btn primary" type="submit" id="save">保存并连接</button><span class="msg" id="msg"></span></div>
-        <div class="hint" id="paths"></div>
-      </form>
+    <aside class="insp" id="viewers" aria-label="控制端"></aside>
+    <!-- 设置（桌面版） -->
+    <div class="page" id="pg-settings" hidden>
+      <section class="sect" id="tab-look"><h3>色境（界面配色）</h3>
+        <div class="box">
+          <div class="row"><span class="k">配色方式</span><span class="v"><span class="seg" id="tMode" role="group" aria-label="配色方式"><button data-v="follow">跟随系统</button><button data-v="fixed">固定一套</button></span></span></div>
+          <div class="row" id="rowLight"><label class="k" for="tLight">浅色时</label><span class="v"><select class="ipt" id="tLight"></select></span></div>
+          <div class="row" id="rowDark"><label class="k" for="tDark">深色时</label><span class="v"><select class="ipt" id="tDark"></select></span></div>
+          <div class="row" id="rowFixed"><label class="k" for="tFixed">使用</label><span class="v"><select class="ipt" id="tFixed"></select></span></div>
+          <div class="row"><span class="k">说明</span><span class="v na" id="tMsg">本机页、侧边栏和 App 里的远程管理同时生效，设置保存在这台电脑上。</span></div>
+        </div>
+        <h3 style="margin-top:10px">八套色境（点选即用）</h3>
+        <div class="rc" id="realms"></div>
+      </section>
+      <section class="sect" id="tab-server" hidden><h3 id="setup-title">服务器</h3>
+        <div class="box">
+          <div class="welcome" id="welcome" hidden>欢迎使用 rdesk。填写服务器地址和设备注册令牌（在管理后台“客户端”页可以找到），这台电脑就能被远程管理。</div>
+          <form class="setup" id="setup" autocomplete="off">
+            <label for="f-server">服务器地址</label>
+            <input type="text" id="f-server" placeholder="例如 http://1.2.3.4:8080 或 wss://rdesk.example.com；多台服务器用逗号分隔" required>
+            <label for="f-token">设备注册令牌</label>
+            <input type="password" id="f-token" placeholder="">
+            <label for="f-name">设备名称</label>
+            <input type="text" id="f-name" placeholder="留空使用本机机器名" maxlength="64">
+            <label for="f-access">被控策略</label>
+            <select id="f-access">
+              <option value="auto">自动允许（有人连接时通知）</option>
+              <option value="ask">每次需本机确认</option>
+              <option value="deny">禁止远程控制</option>
+            </select>
+            <label for="f-autostart">开机自动启动</label>
+            <div><input type="checkbox" id="f-autostart"> <label for="f-autostart" style="color:inherit">登录后在后台自动运行 rdesk</label></div>
+            <div class="actions"><button class="btn pri" type="submit" id="save">保存并连接</button><span class="msg" id="msg"></span></div>
+            <div class="hint" id="paths"></div>
+          </form>
+        </div>
+      </section>
     </div>
   </div>
-  <div id="root"><div class="card"><div class="empty">正在读取…</div></div></div>
-</main>
+  <footer class="sb" id="sb"><span class="na">正在读取…</span></footer>
+</div>
 <script>
 const $ = s => document.querySelector(s);
 const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -92,64 +187,87 @@ const na = (why = '暂无数据') => `<span class="na" title="${esc(why)}">—</
 const q = rtt => !nOk(rtt) ? 0 : rtt < 60 ? 4 : rtt < 120 ? 3 : rtt < 250 ? 2 : 1;
 const kb = k => !nOk(k) ? na() : k >= 1000 ? (k / 1000).toFixed(1) + ' Mbps' : Math.round(k) + ' kbps';
 const dur = s => s == null ? '' : s < 60 ? s + ' 秒' : s < 3600 ? Math.floor(s / 60) + ' 分' : Math.floor(s / 3600) + ' 小时 ' + Math.floor(s % 3600 / 60) + ' 分';
-const row = (k, v, tip) => `<dt${tip ? ` title="${esc(tip)}"` : ''}>${k}</dt><dd>${v}</dd>`;
-
+const row = (k, v, tip) => `<div class="row"${tip ? ` title="${esc(tip)}"` : ''}><span class="k">${k}</span><span class="v">${v}</span></div>`;
+const sect = (title, rows, extra = '') => `<section class="sect"><h3>${title}${extra}</h3><div class="box">${rows}</div></section>`;
+const yes = t => `<span class="ok"><svg><use href="#i-check"/></svg>${t}</span>`;
 const fmtId = id => /^\d{9}$/.test(id) ? `${id.slice(0, 3)} ${id.slice(3, 6)} ${id.slice(6)}` : id;
+const ACCESS = { auto: '自动允许（有人连接时通知）', ask: '每次需本机确认', deny: '禁止远程控制' };
+let desk = false;
+
 function render(d) {
   const i = d.info || {};
-  let h = `<div class="card"><h2><span class="dot ${d.online ? 'on' : ''}"></span>${esc(d.name)}</h2><dl>
-    ${row('设备 ID', d.id ? `<b class="did">${esc(fmtId(d.id))}</b>` : '<span class="na">未分配（尚未连上服务器）</span>', '其他设备输入此 ID 即可远程连接本机')}
-    ${row('机器名', esc(d.host || '—'))}
-    ${row('服务器', esc(d.server) + (d.online ? `（已连接 ${dur(d.online_secs)}）` : `<span class="err">（未连接${d.last_error ? '：' + esc(d.last_error) : ''}）</span>`))}
-    ${row('客户端版本', 'v' + esc(i.version))}
-    ${row('客户端系统', esc(i.os_version) + ' · ' + esc(i.arch))}
-    ${row('远程桌面', d.desktop ? '可用' : '不可用（仅远程终端）')}
-    ${d.desktop ? row('键鼠控制', d.input_ok ? '可用' : `<span class="err">不可用${d.input_error ? '：' + esc(d.input_error) : ''}</span>${d.perm ? permBtn('accessibility', '打开“辅助功能”设置') : ''}`,
-        d.perm ? '点按钮后在列表里打开 rdesk 的开关，授权后自动生效。若列表里已有 rdesk 但仍不可用（升级后常见），先用“−”删掉它再点按钮重新添加' : '') : ''}
-    ${d.desktop && d.perm ? row('屏幕录制', d.perm.screen ? '已允许' : `<span class="err">未允许（对方只能看到桌面背景）</span>${permBtn('screen', '打开“屏幕录制”设置')}`,
-        '在列表里打开 rdesk 的开关后，需从左侧“退出”再重新打开 rdesk 才生效') : ''}
-    ${row('编码器', `${i.hw_encode ? '硬编' : '软编'}（${esc(i.encoder)}）· ${esc(i.codec)} ${esc(i.profile)}`)}
-    ${row('采集方式', esc(i.capture))}
-    ${row('被控策略', { auto: '自动允许（有人连接时通知）', ask: '每次需本机确认', deny: '禁止远程控制' }[d.access] || '—', '启动参数 --access auto|ask|deny，桌面版在“服务器设置”里修改')}
-  </dl></div>`;
-  const busy = d.viewers.length > 0 || d.streams.length > 0;
-  h += `<div class="card${busy ? ' live' : ''}"><h2>控制端（${d.viewers.length}）${busy ? '<span class="tag">正在被远程控制</span><button id="kick">断开所有控制</button>' : ''}</h2>`;
-  h += d.viewers.length ? `<dl>${d.viewers.map(v => row(esc(v.user || '—'), `IP ${esc(v.ip || '—')} · 已连接 ${dur(v.secs)}`)).join('')}</dl>` : '<div class="empty">当前没有人在远程这台电脑</div>';
-  h += '</div>';
-  for (const s of d.streams) {
+  const perm = d.desktop && d.perm;
+  // 顶部：本机设备 ID + 状态标签
+  const chips = [
+    d.online ? '<span class="pill ok-t"><i></i>可被远程</span>' : `<span class="pill bad-t"><i></i>未连接服务器</span>`,
+    perm ? (d.perm.screen ? '<span class="tag ok-t">屏幕录制 已允许</span>' : '<span class="tag bad-t">屏幕录制 未允许</span>') : '',
+    d.desktop ? (d.input_ok ? '<span class="tag ok-t">键鼠控制 可用</span>' : '<span class="tag bad-t">键鼠控制 不可用</span>') : '<span class="tag warn-t">无桌面，仅远程终端</span>',
+  ].join('');
+  $('#hero').innerHTML = `<div class="idb"><span class="lab">本机设备 ID</span>
+      <div class="did"><span class="seal" aria-hidden="true"></span>${d.id ? `<b>${esc(fmtId(d.id))}</b><button class="btn icon" data-copy="${esc(d.id)}" type="button" title="复制设备 ID" aria-label="复制设备 ID"><svg><use href="#i-copy"/></svg></button>` : '<span class="na" style="font-size:18px">尚未分配</span>'}</div>
+      <span class="lab">把这串数字告诉对方，对方在“设备”里输入即可连接这台电脑。</span></div>
+    <div class="chips">${chips}</div>`;
+  // 分组：连接 / 权限与能力 / 关于本机
+  const conn = row('服务器', d.online ? `<span class="mono">${esc(d.server)}</span><span class="st"><i></i>已连接 ${dur(d.online_secs)}</span>`
+      : `<span class="err">未连接${d.last_error ? '：' + esc(d.last_error) : ''}</span>`)
+    + row('机器名', esc(d.name || d.host || '—'))
+    + row('被控策略', ACCESS[d.access] || '—', desk ? '在“设置 › 服务器”里修改' : '启动参数 --access auto|ask|deny');
+  const caps = row('远程桌面', d.desktop ? yes('可用') : '不可用（仅远程终端）')
+    + (d.desktop ? row('键鼠控制', d.input_ok ? yes('可用') : `<span class="err">不可用${d.input_error ? '：' + esc(d.input_error) : ''}</span>${perm ? permBtn('accessibility', '打开“辅助功能”设置') : ''}`,
+        perm ? '点按钮后在列表里打开 rdesk 的开关，授权后自动生效。若列表里已有 rdesk 但仍不可用（升级后常见），先用“−”删掉它再点按钮重新添加' : '') : '')
+    + (perm ? row('屏幕录制', d.perm.screen ? yes('已允许') : `<span class="err">未允许（对方只能看到桌面背景）</span>${permBtn('screen', '打开“屏幕录制”设置')}`,
+        '在列表里打开 rdesk 的开关后，需从左侧“退出”再重新打开 rdesk 才生效') : '')
+    + row('编码器', `${i.hw_encode ? '硬编' : '软编'}（${esc(i.encoder)}）· ${esc(i.codec)} ${esc(i.profile)}`)
+    + row('采集方式', esc(i.capture))
+    + row('系统', `${esc(i.os_version)} · ${esc(i.arch)} · v${esc(i.version)}`);
+  $('#groups').innerHTML = sect('连接', conn) + sect('权限与能力', caps);
+  // 正在进行的画面会话：连接质量
+  $('#streams').innerHTML = d.streams.map(s => {
     const a = s.agent || {}, w = s.view || {};
     const rtt = nOk(w.rtt_ms) ? w.rtt_ms : a.rtt_ms, loss = nOk(w.loss) ? w.loss : a.loss;
     const kind = s.sid === 'jpeg' ? 'JPEG 兜底' : 'WebRTC';
-    h += `<div class="card"><h2><span class="bars q${q(rtt)}"><i></i><i></i><i></i><i></i></span>网络延时：${nOk(rtt) ? Math.round(rtt) + ' ms' : '—'} <span class="na" style="font-weight:400">· ${kind} 画面</span></h2>
-    <dl>
-      ${row('帧延时', nOk(w.frame_ms) ? '约 ' + Math.round(w.frame_ms) + ' ms' : na('控制端浏览器尚未回报'), '估算：采集 + 编码 + 单程网络 + 接收缓冲 + 解码')}
-      ${row('帧率', nOk(a.fps) ? Math.round(a.fps) + ' fps' : na())}
-      ${row('带宽占用', kb(a.kbps))}
-      ${row('丢包率', s.sid === 'jpeg' ? na('TCP 传输，不会丢包') : nOk(loss) ? loss.toFixed(1) + '%' : na())}
-    </dl><dl>
-      ${row('连接通道', w.channel ? esc(w.channel) : na('控制端浏览器尚未回报'))}
-      ${row('对端地址', a.remote ? esc(a.remote) : na(s.sid === 'jpeg' ? '经服务器转发' : '尚未建立'), '本端实际收发数据的对端地址（中继时为 TURN 地址）')}
-      ${row('分辨率', a.width ? `${a.width}×${a.height}` : na())}
-      ${row('采集 / 编码', nOk(a.capture_ms) ? `${a.capture_ms} ms / ${a.encode_ms} ms` : na(), '每帧平均耗时（采集含缩放与色彩转换）')}
-      ${row('控制端解码', w.decoder || w.hw_decode != null ? `${w.hw_decode ? '硬解' : w.hw_decode === false ? '软解' : ''}${w.decoder ? '（' + esc(w.decoder) + '）' : ''}` : na('控制端浏览器未提供'))}
-    </dl></div>`;
-  }
-  $('#root').innerHTML = h;
+    return sect(`<span class="bars q${q(rtt)}"><i></i><i></i><i></i><i></i></span>网络延时 ${nOk(rtt) ? Math.round(rtt) + ' ms' : '—'} · ${kind} 画面`,
+      row('帧延时', nOk(w.frame_ms) ? '约 ' + Math.round(w.frame_ms) + ' ms' : na('控制端浏览器尚未回报'), '估算：采集 + 编码 + 单程网络 + 接收缓冲 + 解码')
+      + row('帧率', nOk(a.fps) ? Math.round(a.fps) + ' fps' : na())
+      + row('带宽占用', kb(a.kbps))
+      + row('丢包率', s.sid === 'jpeg' ? na('TCP 传输，不会丢包') : nOk(loss) ? loss.toFixed(1) + '%' : na())
+      + row('连接通道', w.channel ? esc(w.channel) : na('控制端浏览器尚未回报'))
+      + row('对端地址', a.remote ? esc(a.remote) : na(s.sid === 'jpeg' ? '经服务器转发' : '尚未建立'), '本端实际收发数据的对端地址（中继时为 TURN 地址）')
+      + row('分辨率', a.width ? `${a.width}×${a.height}` : na())
+      + row('采集 / 编码', nOk(a.capture_ms) ? `${a.capture_ms} ms / ${a.encode_ms} ms` : na(), '每帧平均耗时（采集含缩放与色彩转换）')
+      + row('控制端解码', w.decoder || w.hw_decode != null ? `${w.hw_decode ? '硬解' : w.hw_decode === false ? '软解' : ''}${w.decoder ? '（' + esc(w.decoder) + '）' : ''}` : na('控制端浏览器未提供')));
+  }).join('');
+  // 右侧：控制端
+  const busy = d.viewers.length > 0 || d.streams.length > 0;
+  const V = $('#viewers');
+  V.classList.toggle('live', busy);
+  V.innerHTML = `<div class="ih">控制端<span class="na" style="font-weight:400">${d.viewers.length}</span>${busy ? '<span class="tag bad-t" style="margin-left:auto">正在被远程</span>' : ''}</div>
+    <div class="list">${d.viewers.length ? d.viewers.map(v => `<div class="vw"><b>${esc(v.user || '—')}</b><span>IP ${esc(v.ip || '—')} · 已连接 ${dur(v.secs)}</span></div>`).join('')
+      : '<div class="empty"><svg><use href="#i-users"/></svg><span>当前没有人在远程这台电脑</span><span style="font-size:12px">有人连接时会显示在这里</span></div>'}</div>
+    ${busy ? '<div class="foot"><button class="btn danger" id="kick" type="button">断开所有控制</button></div>' : ''}`;
+  // 状态栏
+  $('#sb').innerHTML = (d.online ? `<span class="st"><i></i>已连接</span><span>服务器 ${esc(d.server)}</span>` : '<span class="st off"><i></i>未连接服务器</span>')
+    + (d.id ? `<span>本机 ID <span class="mono">${esc(fmtId(d.id))}</span></span>` : '')
+    + `<span class="grow"></span><span>${esc(rdeskTheme.find(rdeskTheme.get().current)?.name || '')}</span><span>v${esc(i.version)}</span>`;
 }
 async function tick() {
-  if (!$('#root')) return;
   try { render(await (await fetch('/status.json', { cache: 'no-store' })).json()); }
-  catch { $('#root').innerHTML = '<div class="card"><div class="empty err">读取失败：Agent 可能已退出</div></div>'; }
+  catch { $('#hero').innerHTML = '<div class="empty err">读取失败：rdesk 后台可能已退出</div>'; $('#sb').innerHTML = '<span class="st off"><i></i>后台未运行</span>'; }
 }
-const permBtn = (kind, text) => ` <button class="perm" data-kind="${kind}" type="button">${text}</button>`;
+const permBtn = (kind, text) => ` <button class="btn pri perm" data-kind="${kind}" type="button">${text}</button>`;
 // macOS 权限：弹出系统授权提示并打开系统设置对应页面
 document.addEventListener('click', async e => {
-  const kind = e.target.dataset && e.target.dataset.kind;
-  if (!kind || !e.target.classList.contains('perm')) return;
+  const b = e.target.closest('.perm');
+  if (!b) return;
   try {
-    const r = await (await fetch('/permission?kind=' + kind, { method: 'POST', headers: { 'X-Rdesk': '1' } })).json();
+    const r = await (await fetch('/permission?kind=' + b.dataset.kind, { method: 'POST', headers: { 'X-Rdesk': '1' } })).json();
     if (!r.ok) alert(r.error || '打开失败');
-  } catch { alert('打开失败：Agent 可能已退出'); }
+  } catch { alert('打开失败：rdesk 后台可能已退出'); }
+});
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-copy]');
+  if (!b) return;
+  navigator.clipboard?.writeText(b.dataset.copy).then(() => { b.title = '已复制'; b.classList.add('pri'); setTimeout(() => { b.title = '复制设备 ID'; b.classList.remove('pri'); }, 1200); }, () => {});
 });
 // 断开所有控制：带自定义头，Agent 据此确认是本页发起（其它网站无法跨站伪造）
 document.addEventListener('click', async e => {
@@ -159,16 +277,72 @@ document.addEventListener('click', async e => {
   setTimeout(tick, 500);
 });
 
+// ---- 页面切换：本机 / 设置（App 侧边栏的“设置”调用 rdeskShow('settings')） ----
+function rdeskShow(p, tab) {
+  const set = p === 'settings' && desk;
+  $('#pg-local').hidden = set; $('#viewers').hidden = set; $('#pg-settings').hidden = !set;
+  $('#title').textContent = set ? '设置' : '本机';
+  $('#subtitle').hidden = set; $('#setTabs').hidden = !set;
+  $('#toggle-setup').hidden = set || !desk; $('#back').hidden = !set || inApp;
+  if (set) showTab(tab || 'look');
+}
+function showTab(t) {
+  for (const b of document.querySelectorAll('#setTabs button')) b.classList.toggle('on', b.dataset.tab === t);
+  $('#tab-look').hidden = t !== 'look'; $('#tab-server').hidden = t !== 'server';
+}
+$('#setTabs').onclick = e => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); };
+$('#toggle-setup').onclick = () => rdeskShow('settings');
+$('#back').onclick = () => rdeskShow('local');
+
+// ---- 色境：设置存在本机 Agent（desktop.json），本页立即生效，App 里同时同步到侧边栏和远程管理 ----
+const R = rdeskTheme.REALMS;
+const opt = list => list.map(r => `<option value="${r.key}">${r.name} · ${r.desc}</option>`).join('');
+$('#tLight').innerHTML = opt(R.filter(r => !r.dark));
+$('#tDark').innerHTML = opt(R.filter(r => r.dark));
+$('#tFixed').innerHTML = opt(R);
+function drawTheme() {
+  const t = rdeskTheme.get();
+  for (const b of document.querySelectorAll('#tMode button')) b.classList.toggle('on', b.dataset.v === t.mode);
+  $('#tLight').value = t.light; $('#tDark').value = t.dark; $('#tFixed').value = t.fixed;
+  $('#rowLight').hidden = $('#rowDark').hidden = t.mode !== 'follow'; $('#rowFixed').hidden = t.mode !== 'fixed';
+  $('#realms').innerHTML = R.map(r => `<button class="rcard${r.key === t.current ? ' on' : ''}" data-realm-preview="${r.key}" data-pick="${r.key}" type="button" aria-pressed="${r.key === t.current}">
+    <span class="mini" aria-hidden="true"><span class="mn"><i class="a"></i><i></i><i></i></span><span class="mc"><span class="ms"><i></i><i style="width:60%"></i><span class="mb"><b></b><u></u></span></span></span></span>
+    <span class="rmeta"><b>${r.name}<small>${r.dark ? '深色' : '浅色'}</small></b><span>${r.desc}</span></span></button>`).join('');
+}
+async function saveTheme(c) {
+  rdeskTheme.set(c);
+  drawTheme();
+  if (!desk) return;
+  try {
+    const r = await (await fetch('/theme', { method: 'POST', headers: { 'X-Rdesk': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(rdeskTheme.get()) })).json();
+    $('#tMsg').textContent = r.ok ? '已保存。本机页、侧边栏和 App 里的远程管理同时生效。' : (r.error || '保存失败');
+  } catch { $('#tMsg').textContent = '保存失败：rdesk 后台可能已退出'; }
+  // App 拦截这个地址，把新色境同步到侧边栏与远程管理（浏览器里不跳转）
+  if (inApp) location.href = 'https://rdesk.app/theme';
+}
+$('#tMode').onclick = e => { const b = e.target.closest('button'); if (b) saveTheme({ mode: b.dataset.v }); };
+$('#tLight').onchange = e => saveTheme({ light: e.target.value });
+$('#tDark').onchange = e => saveTheme({ dark: e.target.value });
+$('#tFixed').onchange = e => saveTheme({ fixed: e.target.value });
+// 点卡片：固定模式换这一套；跟随系统时按卡片深浅换对应的那一套
+$('#realms').onclick = e => {
+  const b = e.target.closest('[data-pick]'); if (!b) return;
+  const r = rdeskTheme.find(b.dataset.pick), t = rdeskTheme.get();
+  saveTheme(t.mode === 'fixed' ? { fixed: r.key } : r.dark ? { dark: r.key } : { light: r.key });
+};
+rdeskTheme.onChange(drawTheme);
+
 // ---- 桌面版（rdesk-agent desktop）：服务器设置、管理控制台入口、退出 ----
 const inApp = / rdesk-app$/.test(navigator.userAgent);
-const consoleUrl = ws => ws.replace(/^wss:\/\//, 'https://').replace(/^ws:\/\//, 'http://');
+if (inApp) document.documentElement.classList.add('app');
+const consoleUrl = ws => ws.split(',')[0].trim().replace(/^wss:\/\//, 'https://').replace(/^ws:\/\//, 'http://');
 async function loadConfig() {
   let c;
   try { const r = await fetch('/config.json', { cache: 'no-store' }); if (!r.ok) return; c = await r.json(); } catch { return; }
+  desk = true;
   document.title = 'rdesk';
-  $('#title').textContent = 'rdesk';
-  $('#subtitle').textContent = inApp ? '本机状态与服务器设置。远程管理其它设备请点左侧“远程管理”；关闭窗口后 rdesk 仍在后台运行。' : '本机客户端界面：服务器设置与远程状态（每秒刷新）。关闭此页面不影响后台运行。';
-  $('#desk').hidden = false;
+  $('#subtitle').textContent = inApp ? '关闭窗口后 rdesk 仍在后台运行，可从菜单栏 / 托盘图标再次打开' : '本机客户端界面（每秒刷新），关闭此页面不影响后台运行';
+  if (c.theme) { rdeskTheme.set(c.theme); drawTheme(); }
   $('#f-server').value = c.server || '';
   $('#f-token').value = '';
   $('#f-token').placeholder = c.token_set ? '已保存（留空则不修改）' : '在管理后台“客户端”页复制';
@@ -176,21 +350,20 @@ async function loadConfig() {
   $('#f-access').value = c.access || 'auto';
   $('#f-autostart').checked = c.configured ? !!c.autostart : true;
   $('#paths').textContent = `设置文件：${c.config_path} · 日志：${c.log_path}`;
-  if (c.server) { $('#console').href = consoleUrl(c.server); $('#console').hidden = false; }
-  // 在 rdesk 桌面 App 里：“远程管理”和“退出”在 App 左侧导航栏
-  if (inApp) { $('#console').hidden = true; $('#quit').hidden = true; }
+  // 在 rdesk 桌面 App 里：“远程管理”、“设置”和“退出”在 App 左侧侧边栏
+  if (c.server && !inApp) { $('#console').href = consoleUrl(c.server); $('#console').hidden = false; }
+  $('#quit').hidden = inApp; $('#toggle-setup').hidden = inApp;
   $('#welcome').hidden = c.configured;
-  $('#setup-title').textContent = c.configured ? '服务器设置' : '开始使用';
-  if (!c.configured) $('#setup-card').hidden = false;
+  $('#setup-title').textContent = c.configured ? '服务器' : '开始使用';
+  if (!c.configured) rdeskShow('settings', 'server');
 }
-$('#toggle-setup').onclick = () => { $('#setup-card').hidden = !$('#setup-card').hidden; };
 $('#setup').onsubmit = async e => {
   e.preventDefault();
   const msg = $('#msg'); msg.className = 'msg'; msg.textContent = '正在保存…'; $('#save').disabled = true;
   const body = { server: $('#f-server').value, token: $('#f-token').value, name: $('#f-name').value, access: $('#f-access').value, autostart: $('#f-autostart').checked };
   try {
     const r = await (await fetch('/config', { method: 'POST', headers: { 'X-Rdesk': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
-    if (r.ok) { msg.className = 'msg ok'; msg.textContent = '已保存，正在连接服务器…'; await loadConfig(); setTimeout(() => { $('#setup-card').hidden = true; msg.textContent = ''; }, 1500); }
+    if (r.ok) { msg.className = 'msg ok'; msg.textContent = '已保存，正在连接服务器…'; await loadConfig(); setTimeout(() => { msg.textContent = ''; }, 2500); }
     else { msg.className = 'msg err'; msg.textContent = r.error || '保存失败'; }
   } catch { msg.className = 'msg err'; msg.textContent = '保存失败：rdesk 可能已退出'; }
   $('#save').disabled = false;
@@ -198,8 +371,9 @@ $('#setup').onsubmit = async e => {
 $('#quit').onclick = async () => {
   if (!confirm('退出后这台电脑将无法被远程控制，确定退出 rdesk？')) return;
   try { await fetch('/quit', { method: 'POST', headers: { 'X-Rdesk': '1' } }); } catch {}
-  document.body.innerHTML = '<main><h1>rdesk 已退出</h1><p class="sub">需要时从开始菜单/启动台/应用菜单再次打开 rdesk。</p></main>';
+  document.body.innerHTML = '<div class="empty" style="padding-top:80px"><b style="font-size:18px;color:var(--text)">rdesk 已退出</b><span>需要时从开始菜单 / 启动台 / 应用菜单再次打开 rdesk。</span></div>';
 };
+drawTheme();
 loadConfig();
 tick(); setInterval(tick, 1000);
 </script>
