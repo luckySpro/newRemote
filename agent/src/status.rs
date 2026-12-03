@@ -6,6 +6,7 @@
 //! 桌面模式（rdesk-agent desktop）另有：
 //!   GET /config.json  服务器设置（不含令牌本身）
 //!   POST /config      保存设置并重连（JSON，须带 X-Rdesk: 1）
+//!   POST /join        用加入码/加入链接加入域：向服务器换取设备注册令牌，保存并重连（JSON，须带 X-Rdesk: 1）
 //!   POST /theme       只保存色境（界面配色）设置（JSON，须带 X-Rdesk: 1）
 //!   GET /theme/realms.css、/theme/realm.js  色境样式与切换脚本（与管理后台同一份）
 //!   POST /quit        退出程序（须带 X-Rdesk: 1）
@@ -73,6 +74,8 @@ fn config_json() -> serde_json::Value {
     serde_json::json!({
         "configured": s.configured(),
         "server": s.server,
+        "default_server": crate::desktop::DEFAULT_SERVER,
+        "domain_name": s.domain_name,
         "token_set": !s.token.is_empty(),
         "name": s.name,
         "access": if s.access.is_empty() { "auto" } else { s.access.as_str() },
@@ -94,6 +97,9 @@ fn save_config(body: &[u8]) -> Result<(), String> {
     }
     // 留空表示沿用已保存的令牌
     if !token.is_empty() {
+        if token != s.token {
+            s.domain_name.clear(); // 手动换了令牌：之前用加入码加入的域名不再准确
+        }
         s.token = token.to_string();
     }
     if s.token.is_empty() {
@@ -106,6 +112,47 @@ fn save_config(body: &[u8]) -> Result<(), String> {
     crate::desktop::save(&s).map_err(|e| format!("{e:#}"))?;
     crate::desktop::set_autostart(s.autostart).map_err(|e| format!("设置已保存，但开机自启设置失败：{e:#}"))?;
     Ok(())
+}
+
+/// POST /join：兑换加入码（或加入链接）→ 保存服务器地址和域设备注册令牌 → 重连。
+/// 请求 {code, server}：code 是加入码或加入链接；链接自带服务器地址，否则用 server（再否则已保存的、默认服务器）。
+async fn join(body: &[u8]) -> Result<serde_json::Value, String> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| "请求格式错误".to_string())?;
+    let (link_server, code) = crate::desktop::parse_join(v["code"].as_str().unwrap_or("")).map_err(|e| e.to_string())?;
+    let mut s = crate::desktop::load();
+    let server = match link_server {
+        Some(x) => x,
+        None => {
+            let typed = v["server"].as_str().unwrap_or("").trim();
+            let pick = if !typed.is_empty() {
+                typed
+            } else if !s.server.is_empty() {
+                s.server.as_str()
+            } else {
+                crate::desktop::DEFAULT_SERVER
+            };
+            crate::desktop::normalize_server(pick).map_err(|e| e.to_string())?
+        }
+    };
+    let j = crate::desktop::redeem_join(&server, &code).await.map_err(|e| e.to_string())?;
+    let first = !s.configured();
+    s.server = server;
+    s.token = j.token;
+    s.domain_name = if j.name.is_empty() { j.domain.clone() } else { j.name.clone() };
+    if s.access.is_empty() {
+        s.access = "auto".into();
+    }
+    // 首次加入时默认开机自启（与首次手动设置时页面的默认勾选一致）
+    if first {
+        s.autostart = true;
+    }
+    crate::desktop::save(&s).map_err(|e| format!("{e:#}"))?;
+    if first {
+        if let Err(e) = crate::desktop::set_autostart(true) {
+            eprintln!("开机自启设置失败：{e:#}");
+        }
+    }
+    Ok(serde_json::json!({"ok": true, "domain": j.domain, "name": s.domain_name}))
 }
 
 /// POST /theme：只保存色境设置（不重连服务器）
@@ -199,6 +246,19 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
                                 }
                                 serde_json::json!({"ok": false, "error": e})
                             }
+                        };
+                        ("200 OK", "application/json", v.to_string())
+                    }
+                } else if desktop && req.starts_with("POST /join ") {
+                    if !trusted {
+                        forbidden()
+                    } else {
+                        let v = match join(&body).await {
+                            Ok(v) => {
+                                let _ = ctl.send(Ctl::Reload);
+                                v
+                            }
+                            Err(e) => serde_json::json!({"ok": false, "error": e}),
                         };
                         ("200 OK", "application/json", v.to_string())
                     }

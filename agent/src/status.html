@@ -88,6 +88,12 @@
   form.setup .hint { grid-column: 2; color: var(--text-3); font-size: 11px; margin-top: -4px; overflow-wrap: anywhere; }
   form.setup .actions { grid-column: 2; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .welcome { padding: 14px 14px 0; color: var(--text-2); }
+  .join { padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .join .jh { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; } .join .jh b { font-weight: 600; }
+  .join .jcur { color: var(--ok); font-size: 12px; }
+  .join .jrow { display: flex; gap: 8px; } .join .jrow .ipt { flex: 1; min-width: 0; height: 34px; font-family: var(--font-mono, ui-monospace, Menlo, monospace); letter-spacing: 1px; }
+  .join .jrow .btn { height: 34px; padding: 0 18px; }
+  .join .jhint { color: var(--text-3); font-size: 11.5px; overflow-wrap: anywhere; }
   .msg { font-size: 12px; } .msg.ok { color: var(--ok); } .msg.err { color: var(--danger); }
   .rc { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
   .rcard { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 0; overflow: hidden; text-align: left; font: inherit; color: var(--text); cursor: default; display: flex; flex-direction: column; }
@@ -153,8 +159,15 @@
         <div class="rc" id="realms"></div>
       </section>
       <section class="sect" id="tab-server" hidden><h3 id="setup-title">服务器</h3>
+        <div class="box join" id="joinBox">
+          <div class="welcome" id="welcome" style="padding:0" hidden>欢迎使用 rdesk。输入团队管理员给的加入码（或粘贴加入链接）就能开始，这台电脑会出现在团队的设备列表里。</div>
+          <div class="jh"><b id="j-title">用加入码加入团队</b><span class="jcur" id="j-cur"></span></div>
+          <form class="jrow" id="joinForm" autocomplete="off"><input class="ipt" id="j-code" placeholder="加入码（例如 K7QM-48TZ）或整条加入链接" aria-label="加入码或加入链接" spellcheck="false"><button class="btn pri" type="submit" id="j-go">加入</button></form>
+          <div class="jhint" id="j-hint"></div>
+          <span class="msg" id="j-msg"></span>
+        </div>
+        <h3 style="margin-top:10px">服务器与本机设置</h3>
         <div class="box">
-          <div class="welcome" id="welcome" hidden>欢迎使用 rdesk。填写服务器地址和设备注册令牌（在管理后台“客户端”页可以找到），这台电脑就能被远程管理。</div>
           <form class="setup" id="setup" autocomplete="off">
             <label for="f-server">服务器地址</label>
             <input type="text" id="f-server" placeholder="例如 http://1.2.3.4:8080 或 wss://rdesk.example.com；多台服务器用逗号分隔" required>
@@ -353,9 +366,14 @@ async function loadConfig() {
   document.title = 'rdesk';
   $('#subtitle').textContent = inApp ? '关闭窗口后 rdesk 仍在后台运行，可从菜单栏 / 托盘图标再次打开' : '本机客户端界面（每秒刷新），关闭此页面不影响后台运行';
   if (c.theme) { rdeskTheme.set(c.theme); drawTheme(); }
-  $('#f-server').value = c.server || '';
+  defaultServer = c.default_server || '';
+  // 首次使用：预先填好内置的默认服务器，只需输入加入码
+  $('#f-server').value = c.server || defaultServer;
+  $('#j-cur').textContent = c.domain_name ? `已加入：${c.domain_name}` : '';
+  $('#j-title').textContent = c.configured ? '用加入码加入（或更换）团队' : '用加入码加入团队';
+  joinHint();
   $('#f-token').value = '';
-  $('#f-token').placeholder = c.token_set ? '已保存（留空则不修改）' : '在管理后台“客户端”页复制';
+  $('#f-token').placeholder = c.token_set ? '已保存（留空则不修改）' : '有加入码时不用填；也可在管理后台“域”页复制';
   $('#f-name').value = c.name || '';
   $('#f-access').value = c.access || 'auto';
   $('#f-autostart').checked = c.configured ? !!c.autostart : true;
@@ -367,6 +385,25 @@ async function loadConfig() {
   $('#setup-title').textContent = c.configured ? '服务器' : '开始使用';
   if (!c.configured) rdeskShow('settings', 'server');
 }
+let defaultServer = '';
+// 加入码用哪台服务器：链接自带；否则用“服务器地址”里填的（首次即默认服务器）
+function joinHint() {
+  const v = $('#j-code').value.trim(), link = /^[a-z]+:\/\/[^/]+\/join\//i.exec(v);
+  const srv = link ? link[0].replace(/\/join\/$/, '') : ($('#f-server').value.trim() || defaultServer);
+  $('#j-hint').innerHTML = `加入码向团队管理员索取（管理后台 → 域 → 添加设备）。将连接服务器 <span class="mono">${esc(srv)}</span>`
+    + (!link && srv === defaultServer ? '（默认服务器）' : '') + '，自建服务器请粘贴整条加入链接，或先在下面改服务器地址。';
+}
+$('#j-code').oninput = joinHint; $('#f-server').addEventListener('input', joinHint);
+$('#joinForm').onsubmit = async e => {
+  e.preventDefault();
+  const msg = $('#j-msg'); msg.className = 'msg'; msg.textContent = '正在加入…'; $('#j-go').disabled = true;
+  try {
+    const r = await (await fetch('/join', { method: 'POST', headers: { 'X-Rdesk': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ code: $('#j-code').value, server: $('#f-server').value }) })).json();
+    if (r.ok) { msg.className = 'msg ok'; msg.textContent = `已加入「${r.name || r.domain}」，正在连接服务器…`; $('#j-code').value = ''; await loadConfig(); }
+    else { msg.className = 'msg err'; msg.textContent = r.error || '加入失败'; }
+  } catch { msg.className = 'msg err'; msg.textContent = '加入失败：rdesk 可能已退出'; }
+  $('#j-go').disabled = false;
+};
 $('#setup').onsubmit = async e => {
   e.preventDefault();
   const msg = $('#msg'); msg.className = 'msg'; msg.textContent = '正在保存…'; $('#save').disabled = true;

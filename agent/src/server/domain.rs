@@ -43,6 +43,8 @@ pub enum DomainError {
     Forbidden,
     BadRole,
     OwnerImmortal,
+    BadJoinCode,
+    TooManyCodes,
     Io,
 }
 
@@ -62,6 +64,8 @@ impl std::fmt::Display for DomainError {
             Forbidden => "权限不足",
             BadRole => "无效的角色",
             OwnerImmortal => "不能移除域所有者或修改其角色",
+            BadJoinCode => "加入码无效或已过期",
+            TooManyCodes => "有效的加入码最多 50 个，请先作废不用的",
             Io => "服务器内部错误",
         })
     }
@@ -106,6 +110,60 @@ pub struct Domain {
     pub users: BTreeMap<String, DomainUser>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub invites: Vec<Invite>,
+    /// 设备加入码（客户端输入短码即可归入本域）；没有时不写入文件，与旧版数据文件完全一致
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub join_codes: Vec<JoinCode>,
+}
+
+/// 设备加入码：只保存 SHA-256 摘要；兑换时服务器把它换成本域的设备注册令牌
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct JoinCode {
+    pub id: String,
+    pub code_hash: String,
+    pub expires: Ts,
+    pub remaining: i64,
+    pub created_by: String,
+    pub created: Ts,
+}
+
+/// 加入码字母表：去掉容易看错的 0 O 1 I，共 32 个字符
+const JOIN_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+/// 加入码长度（8 位 = 40 比特，配合兑换失败限速）
+pub const JOIN_CODE_LEN: usize = 8;
+
+/// 生成加入码，形如 K7QM-48TZ
+pub fn new_join_code() -> String {
+    let mut b = [0u8; JOIN_CODE_LEN];
+    getrandom::getrandom(&mut b).expect("系统随机数不可用");
+    let s: String = b.iter().map(|x| JOIN_ALPHABET[(*x & 31) as usize] as char).collect();
+    format!("{}-{}", &s[..4], &s[4..])
+}
+
+/// 规范化用户输入的加入码：去掉空白和连字符、转大写；不是 8 位合法字符时返回 None
+pub fn normalize_join_code(s: &str) -> Option<String> {
+    let c: String = s
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    (c.len() == JOIN_CODE_LEN && c.bytes().all(|b| JOIN_ALPHABET.contains(&b))).then_some(c)
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct JoinCodeView {
+    pub id: String,
+    pub expires: Ts,
+    pub remaining: i64,
+    pub created_by: String,
+    pub created: Ts,
+}
+
+/// 兑换加入码的结果
+#[derive(Debug, Clone, PartialEq)]
+pub struct Joined {
+    pub domain: String,
+    pub name: String,
+    pub token: String,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -235,6 +293,8 @@ pub struct DomainView {
     pub members: Vec<MemberView>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub invites: Vec<InviteView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub join_codes: Vec<JoinCodeView>,
     #[serde(rename = "member_count")]
     pub count: usize,
 }
@@ -316,6 +376,7 @@ impl DomainStore {
             created: now,
             users: BTreeMap::from([(owner.to_string(), user)]),
             invites: vec![],
+            join_codes: vec![],
         };
         ds.insert(id.clone(), d.clone());
         if let Err(e) = self.save(&ds) {
@@ -436,6 +497,70 @@ impl DomainStore {
             Ok(())
         })?;
         self.save(&ds)
+    }
+
+    /// 生成设备加入码（明文只返回这一次），管理员及以上。hours ≤ 30 天，uses ≤ 1000。
+    pub fn create_join_code(&self, domain: &str, actor: &str, hours: i64, uses: i64) -> Result<(String, JoinCode)> {
+        let hours = if hours <= 0 || hours > MAX_INVITE_HOURS { 7 * 24 } else { hours };
+        let uses = if uses <= 0 || uses > 1000 { 1 } else { uses };
+        let now = self.now();
+        let code = new_join_code();
+        let h = sha256_hex(&normalize_join_code(&code).unwrap_or_default());
+        let (jc, mut ds) = self.with_actor(domain, actor, ROLE_ADMIN, |d, _| {
+            d.join_codes.retain(|j| j.remaining > 0 && now < j.expires);
+            if d.join_codes.len() >= 50 {
+                return Err(DomainError::TooManyCodes);
+            }
+            let jc = JoinCode {
+                id: rand_token(6),
+                code_hash: h,
+                expires: now.add(hours as i128 * HOUR),
+                remaining: uses,
+                created_by: actor.into(),
+                created: now,
+            };
+            d.join_codes.push(jc.clone());
+            Ok(jc)
+        })?;
+        if let Err(e) = self.save(&ds) {
+            if let Some(d) = ds.get_mut(domain) {
+                d.join_codes.pop();
+            }
+            return Err(e);
+        }
+        Ok((code, jc))
+    }
+
+    pub fn revoke_join_code(&self, domain: &str, actor: &str, id: &str) -> Result<()> {
+        let ((), ds) = self.with_actor(domain, actor, ROLE_ADMIN, |d, _| {
+            let i = d.join_codes.iter().position(|j| j.id == id).ok_or(DomainError::BadJoinCode)?;
+            d.join_codes.remove(i);
+            Ok(())
+        })?;
+        self.save(&ds)
+    }
+
+    /// 兑换设备加入码：命中则次数减一，返回所属域与设备注册令牌。
+    pub fn redeem_join_code(&self, code: &str) -> Result<Joined> {
+        let code = normalize_join_code(code).ok_or(DomainError::BadJoinCode)?;
+        let h = sha256_hex(&code);
+        let now = self.now();
+        let mut ds = self.domains.lock().unwrap();
+        let mut hit = None;
+        for (id, d) in ds.iter() {
+            for (i, j) in d.join_codes.iter().enumerate() {
+                if j.remaining > 0 && now < j.expires && ct_eq(j.code_hash.as_bytes(), h.as_bytes()) {
+                    hit = Some((id.clone(), i));
+                }
+            }
+        }
+        let (id, i) = hit.ok_or(DomainError::BadJoinCode)?;
+        let d = ds.get_mut(&id).ok_or(DomainError::BadJoinCode)?;
+        d.join_codes[i].remaining -= 1;
+        let out = Joined { domain: d.id.clone(), name: d.name.clone(), token: enroll_token(d) };
+        d.join_codes.retain(|j| j.remaining > 0 && now < j.expires);
+        self.save(&ds)?;
+        Ok(out)
     }
 
     /// 凭邀请码加入域，返回分配的角色。
@@ -598,6 +723,7 @@ impl DomainStore {
             created: d.created,
             members: vec![],
             invites: vec![],
+            join_codes: vec![],
             count: d.users.len(),
         };
         if members {
@@ -628,6 +754,18 @@ impl DomainStore {
                     expires: i.expires,
                     remaining: i.remaining,
                     created_by: i.created_by.clone(),
+                })
+                .collect();
+            v.join_codes = d
+                .join_codes
+                .iter()
+                .filter(|j| j.remaining > 0 && now < j.expires)
+                .map(|j| JoinCodeView {
+                    id: j.id.clone(),
+                    expires: j.expires,
+                    remaining: j.remaining,
+                    created_by: j.created_by.clone(),
+                    created: j.created,
                 })
                 .collect();
         }
@@ -894,5 +1032,44 @@ mod tests {
         let mut out = [0u8; 64];
         pbkdf2::pbkdf2_hmac::<Sha256>(b"passwd", b"salt", 1, &mut out);
         assert_eq!(&out[..4], &[0x55, 0xac, 0x04, 0x6e]);
+    }
+
+    #[test]
+    fn join_codes() {
+        let s = mem();
+        must_register(&s, "acme", "boss");
+        s.join("acme", &s.create_invite("acme", "boss", ROLE_MEMBER, 1, 1).unwrap().0, "m", "password1")
+            .unwrap();
+        assert_eq!(s.create_join_code("acme", "m", 24, 2).err(), Some(Forbidden));
+        let (code, jc) = s.create_join_code("acme", "boss", 24, 2).unwrap();
+        assert_eq!(code.len(), 9, "{code}");
+        assert!(normalize_join_code(&code).is_some());
+        assert_eq!(s.view("acme", true).unwrap().join_codes.len(), 1);
+        let tok = s.enroll_token("acme", "boss").unwrap();
+        let j = s.redeem_join_code(&code.to_lowercase().replace('-', " ")).unwrap();
+        assert_eq!(j, Joined { domain: "acme".into(), name: "acme 公司".into(), token: tok.clone() });
+        assert_eq!(s.domain_for_enroll_token(&j.token).as_deref(), Some("acme"));
+        assert!(s.redeem_join_code(&code).is_ok());
+        assert_eq!(s.redeem_join_code(&code).err(), Some(BadJoinCode)); // 次数用完
+        assert!(s.view("acme", true).unwrap().join_codes.is_empty());
+        // 过期
+        let (c2, _) = s.create_join_code("acme", "boss", 1, 5).unwrap();
+        s.shift_clock(2 * 3600);
+        assert_eq!(s.redeem_join_code(&c2).err(), Some(BadJoinCode));
+        s.shift_clock(0);
+        // 作废
+        let (c3, j3) = s.create_join_code("acme", "boss", 24, 5).unwrap();
+        assert_eq!(s.revoke_join_code("acme", "boss", &jc.id).err(), Some(BadJoinCode));
+        s.revoke_join_code("acme", "boss", &j3.id).unwrap();
+        assert_eq!(s.redeem_join_code(&c3).err(), Some(BadJoinCode));
+        assert_eq!(s.redeem_join_code("bad").err(), Some(BadJoinCode));
+    }
+
+    #[test]
+    fn join_codes_not_written_when_unused() {
+        let s = mem();
+        let d = must_register(&s, "acme", "boss");
+        let v = serde_json::to_value(&d).unwrap();
+        assert!(v.get("join_codes").is_none(), "{v}");
     }
 }

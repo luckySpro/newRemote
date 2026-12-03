@@ -206,6 +206,9 @@ pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/ws/agent", get(ws_agent))
         .route("/ws/node", get(ws_node))
+        // 设备加入码：客户端用它换取域设备注册令牌；/join/<码> 是发给用户的加入链接
+        .route("/ws/join", get(ws_join))
+        .route("/join/{code}", get(join_page))
         .route(
             "/api/login",
             post(auth::handle_login).fallback(method_not_allowed),
@@ -604,6 +607,69 @@ async fn ws_agent(
         }
         Err(e) => e.into_response(),
     }
+}
+
+/// 兑换设备加入码：成功则升级为 WebSocket，发一条 joined{domain,name,token} 后关闭；
+/// 加入码无效 → 401（同一 IP 失败过多 → 429）。用 WebSocket 是为了让客户端复用已有的 ws/wss 连接代码（含 TLS）。
+async fn ws_join(
+    State(app): Shared,
+    Query(q): Query<HashMap<String, String>>,
+    peer: Option<Extension<ConnectInfo<tls::Peer>>>,
+    headers: HeaderMap,
+    ws: Upgrade,
+) -> Response {
+    let ip = client_ip(peer, &headers);
+    let key = format!("join:{ip}");
+    if app.auth.too_many(&key) {
+        return (StatusCode::TOO_MANY_REQUESTS, "too many attempts").into_response();
+    }
+    // 不是 WebSocket 升级请求时不消耗加入码
+    let ws = match ws {
+        Ok(ws) => ws,
+        Err(e) => return e.into_response(),
+    };
+    let code = q.get("code").cloned().unwrap_or_default();
+    let store = app.auth.domains.clone();
+    let res = tokio::task::spawn_blocking(move || store.redeem_join_code(&code)).await;
+    let joined = match res {
+        Ok(Ok(j)) => j,
+        _ => {
+            app.auth.fail(&key);
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            return (StatusCode::UNAUTHORIZED, "bad join code").into_response();
+        }
+    };
+    println!("设备加入码兑换成功：域 {}（来自 {ip}）", joined.domain);
+    ws.on_upgrade(move |mut sock| async move {
+        use axum::extract::ws::Message;
+        let v = serde_json::json!({"type": "joined", "domain": joined.domain, "name": joined.name, "token": joined.token});
+        let _ = sock.send(Message::Text(v.to_string().into())).await;
+        let _ = sock.send(Message::Close(None)).await;
+    })
+}
+
+/// 加入链接 /join/<码> 在浏览器里打开时的说明页（链接本身由客户端解析，不在网页里兑换）
+async fn join_page(axum::extract::Path(code): axum::extract::Path<String>) -> Response {
+    let code = domain::normalize_join_code(&code)
+        .map(|c| format!("{}-{}", &c[..4], &c[4..]))
+        .unwrap_or_default();
+    let body = format!(
+        r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>加入 rdesk</title>
+<style>body{{margin:0;font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#eef2f5;color:#1f2a33;display:flex;min-height:100vh;align-items:center;justify-content:center}}
+main{{background:#fff;border-radius:12px;padding:28px 32px;max-width:440px;margin:16px;box-shadow:0 6px 24px rgba(0,0,0,.08)}}h1{{font-size:20px;margin:0 0 8px}}
+.code{{font:600 26px ui-monospace,Menlo,monospace;letter-spacing:3px;background:#f3f6f8;border-radius:8px;padding:10px 14px;text-align:center;margin:16px 0}}ol{{padding-left:20px}}a{{color:#2a8f7c}}
+@media (prefers-color-scheme:dark){{body{{background:#14181c;color:#e3e8ec}}main{{background:#1d2328}}.code{{background:#262d33}}}}</style></head>
+<body><main><h1>加入 rdesk</h1>{}
+<ol><li>安装并打开 rdesk 客户端（<a href="https://github.com/luckySpro/newRemote/releases/latest">下载</a>）</li>
+<li>在“开始使用”里粘贴这条链接（或只输入上面的加入码），点“加入”</li></ol>
+<p style="color:#7d8992;font-size:13px">加入后这台电脑会出现在团队的设备列表里，可以被团队成员远程管理。</p></main></body></html>"#,
+        if code.is_empty() {
+            "<p>这条加入链接不完整，请向管理员重新索取。</p>".to_string()
+        } else {
+            format!(r#"<p>你收到了一个设备加入码：</p><div class="code">{code}</div>"#)
+        }
+    );
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], body).into_response()
 }
 
 async fn ws_view(

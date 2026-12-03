@@ -30,6 +30,9 @@ pub struct Settings {
     pub access: String,
     #[serde(default)]
     pub autostart: bool,
+    /// 用加入码加入的域（只用于显示）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub domain_name: String,
     /// 界面色境（八套配色）：固定一套，或跟随系统浅色、深色各选一套。本机页、App 侧边栏、管理后台共用
     #[serde(default)]
     pub theme: Theme,
@@ -123,6 +126,88 @@ pub fn save(s: &Settings) -> Result<()> {
     }
     std::fs::rename(&tmp, &path).with_context(|| format!("保存 {} 失败", path.display()))?;
     Ok(())
+}
+
+/// 内置的默认服务器：首次打开时预先填好，用户只需输入加入码。
+/// 构建时可用环境变量 RDESK_DEFAULT_SERVER 改成自己的服务器（多台用逗号分隔）。
+pub const DEFAULT_SERVER: &str = match option_env!("RDESK_DEFAULT_SERVER") {
+    Some(s) => s,
+    None => "ws://3.237.198.41:8080",
+};
+
+/// 解析用户输入的加入码或加入链接（http(s)://主机[:端口]/join/K7QM-48TZ）。
+/// 返回（链接里的服务器地址，规范化后的 8 位加入码）。
+pub fn parse_join(input: &str) -> Result<(Option<String>, String)> {
+    let s = input.trim();
+    let (server, code) = match s.find("/join/") {
+        Some(i) if s.contains("://") => {
+            let code = s[i + 6..].split(['?', '#', '/']).next().unwrap_or("");
+            (Some(normalize_server(&s[..i])?), code)
+        }
+        _ => (None, s),
+    };
+    let c: String = code
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    const ALPHA: &str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    if c.len() != 8 || !c.chars().all(|ch| ALPHA.contains(ch)) {
+        bail!("加入码是 8 位字母和数字（例如 K7QM-48TZ），或粘贴整条加入链接");
+    }
+    Ok((server, c))
+}
+
+/// 兑换加入码得到的结果
+#[derive(Debug)]
+pub struct Joined {
+    pub token: String,
+    pub domain: String,
+    pub name: String,
+}
+
+/// 到服务器兑换加入码（/ws/join），得到域设备注册令牌。多台服务器依次尝试，加入码只在其中一台上有效。
+pub async fn redeem_join(servers: &str, code: &str) -> Result<Joined> {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::{Error as WsErr, Message};
+    let mut last = anyhow::anyhow!("请填写服务器地址");
+    for base in servers.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let url = format!("{}/ws/join?code={code}", base.trim_end_matches('/'));
+        let fut = tokio_tungstenite::connect_async(url);
+        let mut ws = match tokio::time::timeout(std::time::Duration::from_secs(10), fut).await {
+            Err(_) => {
+                last = anyhow::anyhow!("连接服务器 {base} 超时");
+                continue;
+            }
+            Ok(Err(WsErr::Http(r))) => {
+                last = match r.status().as_u16() {
+                    401 | 404 => anyhow::anyhow!("加入码无效或已过期（也可能是服务器版本过旧，不支持加入码）"),
+                    429 => anyhow::anyhow!("尝试次数过多，请 10 分钟后再试"),
+                    c => anyhow::anyhow!("服务器 {base} 返回 {c}"),
+                };
+                continue;
+            }
+            Ok(Err(e)) => {
+                last = anyhow::anyhow!("无法连接服务器 {base}：{e}");
+                continue;
+            }
+            Ok(Ok((ws, _))) => ws,
+        };
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(10), ws.next()).await;
+        if let Ok(Some(Ok(Message::Text(t)))) = msg {
+            let v: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
+            let token = v["token"].as_str().unwrap_or("");
+            if v["type"] == "joined" && !token.is_empty() {
+                return Ok(Joined {
+                    token: token.to_string(),
+                    domain: v["domain"].as_str().unwrap_or("").to_string(),
+                    name: v["name"].as_str().unwrap_or("").to_string(),
+                });
+            }
+        }
+        last = anyhow::anyhow!("服务器 {base} 没有返回令牌");
+    }
+    Err(last)
 }
 
 /// 规范化服务器地址：接受 ws(s)://、http(s)://（换成对应的 ws）或只写主机:端口（按 ws:// 处理）。
@@ -404,6 +489,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn join_input_is_parsed() {
+        assert_eq!(parse_join(" k7qm-48tz ").unwrap(), (None, "K7QM48TZ".into()));
+        assert_eq!(
+            parse_join("https://r.example.com/join/K7QM-48TZ").unwrap(),
+            (Some("wss://r.example.com".into()), "K7QM48TZ".into())
+        );
+        assert_eq!(
+            parse_join("http://1.2.3.4:8080/join/K7QM48TZ?x=1").unwrap(),
+            (Some("ws://1.2.3.4:8080".into()), "K7QM48TZ".into())
+        );
+        assert!(parse_join("K7QM-48T").is_err());
+        assert!(parse_join("K7QM-48T0").is_err()); // 0 不在字母表里
+        assert!(parse_join("d.acme.xxxx").is_err());
+        assert!(DEFAULT_SERVER.starts_with("ws"));
+        assert_eq!(normalize_server(DEFAULT_SERVER).unwrap(), DEFAULT_SERVER);
+    }
+
+    #[test]
     fn server_address_is_normalized() {
         assert_eq!(
             normalize_server("https://r.example.com/").unwrap(),
@@ -439,6 +542,7 @@ mod tests {
             name: "n".into(),
             access: "ask".into(),
             autostart: true,
+            domain_name: "acme".into(),
             theme: Theme::default(),
         };
         save(&s).unwrap();
