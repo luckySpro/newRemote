@@ -48,6 +48,25 @@ async function typeKeys(page, text) {
   await cv.click({ position: { x: 300, y: 200 } });   // 点一下（指针移到 xterm 上，键盘焦点跟随指针）
   await page.waitForTimeout(500);
 
+  // 0) 远端鼠标指针：Agent 下发 cursor 位置；本机鼠标在画面上时隐藏浏览器指针、只画一个叠加指针；
+  //    本机鼠标移出画面后，叠加指针停在远端真实位置（刚才点击处）
+  try {
+    await page.waitForFunction(() => rc && rc.v, null, { timeout: 5000 });
+    const over = await page.evaluate(() => [getComputedStyle(cv).cursor, !document.getElementById('rcur').hidden]);
+    const box = await cv.boundingBox();
+    await page.mouse.move(box.x + box.width + 40, box.y + 10);   // 移出画面
+    await page.waitForTimeout(1500);
+    const r = await page.evaluate(() => {
+      const a = document.getElementById('rcur').getBoundingClientRect(), b = cv.getBoundingClientRect();
+      return { hidden: document.getElementById('rcur').hidden, x: rc.x, y: rc.y, px: a.left - b.left, py: a.top - b.top, w: b.width, h: b.height };
+    });
+    const ok = over[0] === 'none' && over[1] && !r.hidden
+      && Math.abs(r.x - 300 / r.w) < 0.01 && Math.abs(r.y - 200 / r.h) < 0.01
+      && Math.abs(r.px - 300) < 3 && Math.abs(r.py - 200) < 3;
+    check('远端鼠标指针', ok, JSON.stringify({ over, ...r }));
+  } catch (e) { check('远端鼠标指针', false, String(e).split('\n')[0]); }
+  await cv.focus();
+
   // 1) 物理键位：小写、Shift 组合（> _ "）、数字
   await typeKeys(page, `echo "Ab_9" > ${T}/k1`);
   await page.keyboard.press('Enter');

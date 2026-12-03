@@ -16,6 +16,8 @@ mod capture;
 #[cfg(feature = "agent")]
 mod clipboard;
 #[cfg(feature = "agent")]
+mod cursor;
+#[cfg(feature = "agent")]
 mod desktop;
 #[cfg(feature = "agent")]
 mod direct;

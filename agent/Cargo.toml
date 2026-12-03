@@ -1,6 +1,6 @@
 [package]
 name = "rdesk-agent"
-version = "0.4.6"
+version = "0.4.7"
 edition = "2021"
 
 [dependencies]
@@ -50,7 +50,7 @@ arboard = { version = "3", default-features = false, optional = true }
 
 # Windows：鼠标绝对坐标需覆盖整个虚拟桌面（多显示器），enigo 只映射主显示器，这里直接调 SendInput
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"], optional = true }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"], optional = true }
 
 # Linux 采集：纯 Rust X11 协议，避免 PipeWire 等系统库依赖，保证单文件可运行
 [target.'cfg(target_os = "linux")'.dependencies]
