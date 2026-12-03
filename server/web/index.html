@@ -1679,6 +1679,16 @@ async function loadMe() {
   $('#domainBtn').hidden = false;
   $('#domainLbl').textContent = me.role === 'system' ? '所有域' : '域管理';
   $('#clusterBtn').hidden = me.role !== 'system';
+  // 由客户端本机页面提供的“直连控制台”：只列附近已验证的本域设备，没有账号、域、客户端下载等功能
+  if (me.direct) {
+    $('#domainBtn').hidden = true;
+    document.querySelectorAll('nav a[data-page="overview"], nav a[data-page="clients"], nav a[data-page="account"], #logout').forEach(el => el.hidden = true);
+    $('#me').textContent = '直连控制台 · 不经服务器';
+    $('#scope').textContent = '同一局域网或 Tailscale 网络里、已用设备证书验证过的本域设备';
+    document.querySelector('#side .brand .txt').textContent = 'rdesk 直连';
+    document.title = 'rdesk 直连控制台';
+    return;
+  }
   pollRequests();
 }
 const fmt = t => new Date(t).toLocaleString();

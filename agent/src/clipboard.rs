@@ -15,6 +15,7 @@ pub enum Cmd {
     Set { text: String, paste: bool },
 }
 
+#[derive(Clone)]
 pub struct Handle {
     pub tx: mpsc::Sender<Cmd>,
     /// 有控制端在线时才轮询（无人查看时不读剪贴板）

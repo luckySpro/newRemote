@@ -20,6 +20,8 @@ mod cursor;
 #[cfg(feature = "agent")]
 mod desktop;
 #[cfg(feature = "agent")]
+mod direct;
+#[cfg(feature = "agent")]
 mod files;
 #[cfg(feature = "agent")]
 mod input;

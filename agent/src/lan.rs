@@ -8,7 +8,8 @@
 //!   3. A 校验 B 的证书和签名，回 `ok{sig}`（对 B 的随机数签名）；B 校验后双方都把对方记为“已验证的本域设备”。
 //! - 设备还没拿到证书（服务器是旧版）时不广播、不应答。
 //!
-//! 这一步只做发现与互验，结果显示在本机状态页；直连控制在后续版本。
+//! - 直连控制：主动方在 hello 里带 `want:"control"`，被动方按被控策略回 `go`（或 `err`），之后同一条 TCP 连接
+//!   升级为 WebSocket，走与服务器转发时完全相同的查看端协议（主动方的本机页面充当“服务器”，见 direct.rs）。
 
 use crate::cert::{self, Cert};
 use ed25519_dalek::SigningKey;
@@ -36,6 +37,19 @@ pub struct Identity {
     pub trust: Vec<String>,
     pub revoked: Vec<String>,
     pub name: String,
+    /// 握手时告诉对方的本机信息：os、arch、ver、desktop、shell
+    pub info: serde_json::Value,
+}
+
+/// 直连控制的 WebSocket（与连服务器时同一类型，会话代码可以直接复用）。
+pub type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
+
+/// 对方发起的直连控制：已验证身份，等本机开会话。
+pub struct Direct {
+    pub ws: Ws,
+    pub name: String,
+    pub id: String,
+    pub addr: IpAddr,
 }
 
 impl Identity {
@@ -64,6 +78,13 @@ pub struct Peer {
     pub domain: String,
     pub fp: String,
     pub addr: String,
+    /// 对方的局域网端口（直连时连它）
+    pub port: u16,
+    pub os: String,
+    pub arch: String,
+    pub version: String,
+    pub desktop: bool,
+    pub shell: bool,
     /// 经哪种网络发现：局域网 / Tailscale
     pub via: &'static str,
     #[serde(skip)]
@@ -89,6 +110,15 @@ pub struct Lan {
     port: Mutex<u16>,
     ready: Notify,
     error: Mutex<String>,
+    /// 接受直连控制时把连接交给谁（None = 不接受，例如被控策略为禁止）
+    direct: Mutex<Option<mpsc::UnboundedSender<Direct>>>,
+}
+
+/// 握手完成：对方证书内容、对方的 hello、连接本身。
+pub struct Met {
+    pub cl: cert::Claims,
+    pub hello: serde_json::Value,
+    conn: Conn,
 }
 
 impl Lan {
@@ -137,13 +167,30 @@ impl Lan {
         })
     }
 
-    fn add_peer(&self, cl: cert::Claims, name: &str, addr: IpAddr) {
+    fn add_peer(&self, cl: &cert::Claims, h: &serde_json::Value, addr: IpAddr) {
+        let g = |k: &str| {
+            h[k].as_str()
+                .unwrap_or("")
+                .chars()
+                .take(64)
+                .collect::<String>()
+        };
         let p = Peer {
-            id: cl.id,
-            name: crate::notify::clean(name, 64),
-            domain: cl.dom,
+            id: cl.id.clone(),
+            name: crate::notify::clean(&g("name"), 64),
+            domain: cl.dom.clone(),
             fp: cert::fingerprint(&cl.pk),
             addr: addr.to_string(),
+            port: h["port"]
+                .as_u64()
+                .filter(|p| *p > 0 && *p < 65536)
+                .unwrap_or(PORT as u64) as u16,
+            os: g("os"),
+            arch: g("arch"),
+            version: g("ver"),
+            // 早期版本不发能力：按有桌面、有终端处理
+            desktop: h["desktop"].as_bool().unwrap_or(true),
+            shell: h["shell"].as_bool().unwrap_or(true),
             via: via_of(addr),
             seen: Some(Instant::now()),
         };
@@ -151,7 +198,79 @@ impl Lan {
         if !peers.contains_key(&cl.pk) {
             println!("{}发现本域设备：{}（{}，{}）", p.via, p.name, p.id, p.addr);
         }
-        peers.insert(cl.pk, p);
+        peers.insert(cl.pk.clone(), p);
+    }
+
+    /// 设置是否接受直连控制（被控策略为禁止时传 None）。
+    pub fn set_direct(&self, tx: Option<mpsc::UnboundedSender<Direct>>) {
+        *self.direct.lock().unwrap() = tx;
+    }
+
+    /// 本机名（直连时显示给对方）。
+    pub fn my_name(&self) -> String {
+        self.identity().map(|i| i.name).unwrap_or_default()
+    }
+
+    /// 按数字设备 ID 直连一台已验证的附近设备，返回控制用的 WebSocket。
+    pub async fn open_control(&self, id: &str) -> Result<(Ws, Peer), String> {
+        let me = self.identity().ok_or("本机还没有设备证书")?;
+        let p = self
+            .peers()
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or("附近没有这台设备")?;
+        let ip: IpAddr = p.addr.parse().map_err(|_| "设备地址不正确".to_string())?;
+        let addr = SocketAddr::new(ip, p.port);
+        let port = *self.port.lock().unwrap();
+        let mut m = handshake_client(addr, &me, "control", port).await?;
+        let go = tokio::time::timeout(Duration::from_secs(70), m.conn.recv())
+            .await
+            .map_err(|_| "对方没有响应".to_string())??;
+        if go["t"] != "go" {
+            return Err("对方拒绝直连".into());
+        }
+        let tcp = m.conn.into_stream()?;
+        let (ws, _) = tokio_tungstenite::client_async(
+            format!("ws://{addr}/direct"),
+            tokio_tungstenite::MaybeTlsStream::Plain(tcp),
+        )
+        .await
+        .map_err(|e| format!("建立直连失败：{e}"))?;
+        Ok((ws, p))
+    }
+
+    /// 对方请求直连控制：按设置决定接受与否，接受则升级为 WebSocket 交给会话。
+    async fn accept_control(&self, mut m: Met, from: IpAddr) {
+        let tx = self.direct.lock().unwrap().clone();
+        let Some(tx) = tx else {
+            let _ = m
+                .conn
+                .send(serde_json::json!({"t": "err", "msg": "该设备已禁止远程控制"}))
+                .await;
+            return;
+        };
+        if m.conn.send(serde_json::json!({"t": "go"})).await.is_err() {
+            return;
+        }
+        let Ok(tcp) = m.conn.into_stream() else {
+            return;
+        };
+        let Ok(ws) = tokio::time::timeout(
+            TIMEOUT,
+            tokio_tungstenite::accept_async(tokio_tungstenite::MaybeTlsStream::Plain(tcp)),
+        )
+        .await
+        else {
+            return;
+        };
+        let Ok(ws) = ws else { return };
+        let name = crate::notify::clean(m.hello["name"].as_str().unwrap_or(""), 64);
+        let _ = tx.send(Direct {
+            ws,
+            name,
+            id: m.cl.id,
+            addr: from,
+        });
     }
 }
 
@@ -178,6 +297,16 @@ impl Conn {
             r: BufReader::new(r),
             w,
         }
+    }
+    /// 握手结束、改用 WebSocket：取回原始连接（握手期间双方都是一问一答，缓冲区里不会有多余数据）。
+    fn into_stream(self) -> Result<TcpStream, String> {
+        if !self.r.buffer().is_empty() {
+            return Err("握手后收到多余数据".into());
+        }
+        self.r
+            .into_inner()
+            .reunite(self.w)
+            .map_err(|e| e.to_string())
     }
     async fn send(&mut self, v: serde_json::Value) -> Result<(), String> {
         let mut s = v.to_string();
@@ -208,17 +337,34 @@ fn cert_of(v: &serde_json::Value) -> Cert {
 }
 
 /// 主动方：连上对方并完成互验，返回对方的证书内容和名字。
+/// 握手里的 hello：证书、随机数、本机名与本机信息。
+fn hello_msg(me: &Identity, nonce: &str, port: u16) -> serde_json::Value {
+    let mut v = serde_json::json!({"t": "hello", "v": 1, "cert": me.cert, "nonce": nonce, "name": me.name, "port": port});
+    if let Some(o) = me.info.as_object() {
+        for (k, x) in o {
+            v[k] = x.clone();
+        }
+    }
+    v
+}
+
 pub async fn handshake_client(
     addr: SocketAddr,
     me: &Identity,
-) -> Result<(cert::Claims, String), String> {
+    want: &str,
+    port: u16,
+) -> Result<Met, String> {
     let s = tokio::time::timeout(TIMEOUT, TcpStream::connect(addr))
         .await
         .map_err(|_| "连接超时".to_string())?;
     let mut c = Conn::new(s.map_err(|e| e.to_string())?);
     let run = async {
         let na = nonce();
-        c.send(serde_json::json!({"t": "hello", "v": 1, "cert": me.cert, "nonce": na, "name": me.name})).await?;
+        let mut h = hello_msg(me, &na, port);
+        if !want.is_empty() {
+            h["want"] = want.into();
+        }
+        c.send(h).await?;
         let v = c.recv().await?;
         let cl = me.check_peer(&cert_of(&v))?;
         let sig = v["sig"].as_str().unwrap_or("");
@@ -233,18 +379,16 @@ pub async fn handshake_client(
             .collect::<String>();
         let sig = cert::sign_challenge(&me.key, &challenge("A", &nb, &cl.pk));
         c.send(serde_json::json!({"t": "ok", "sig": sig})).await?;
-        Ok((cl, v["name"].as_str().unwrap_or("").to_string()))
+        Ok((cl, v))
     };
-    tokio::time::timeout(TIMEOUT, run)
+    let (cl, hello) = tokio::time::timeout(TIMEOUT, run)
         .await
-        .map_err(|_| "握手超时".to_string())?
+        .map_err(|_| "握手超时".to_string())??;
+    Ok(Met { cl, hello, conn: c })
 }
 
-/// 被动方：校验来访者，通过后返回对方的证书内容和名字。
-pub async fn handshake_server(
-    s: TcpStream,
-    me: &Identity,
-) -> Result<(cert::Claims, String), String> {
+/// 被动方：校验来访者，通过后返回对方的证书内容和 hello。
+pub async fn handshake_server(s: TcpStream, me: &Identity, port: u16) -> Result<Met, String> {
     let mut c = Conn::new(s);
     let run = async {
         let v = c.recv().await?;
@@ -268,7 +412,9 @@ pub async fn handshake_server(
             .collect::<String>();
         let nb = nonce();
         let sig = cert::sign_challenge(&me.key, &challenge("B", &na, &cl.pk));
-        c.send(serde_json::json!({"t": "hello", "v": 1, "cert": me.cert, "nonce": nb, "name": me.name, "sig": sig})).await?;
+        let mut h = hello_msg(me, &nb, port);
+        h["sig"] = sig.into();
+        c.send(h).await?;
         let r = c.recv().await?;
         if !cert::verify_challenge(
             &cl.pk,
@@ -277,11 +423,12 @@ pub async fn handshake_server(
         ) {
             return Err("对方签名不正确".to_string());
         }
-        Ok((cl, v["name"].as_str().unwrap_or("").to_string()))
+        Ok((cl, v))
     };
-    tokio::time::timeout(TIMEOUT, run)
+    let (cl, hello) = tokio::time::timeout(TIMEOUT, run)
         .await
-        .map_err(|_| "握手超时".to_string())?
+        .map_err(|_| "握手超时".to_string())??;
+    Ok(Met { cl, hello, conn: c })
 }
 
 /// 启动局域网发现：等拿到设备证书后开始监听、广播、浏览。
@@ -311,8 +458,12 @@ pub fn spawn(lan: Arc<Lan>) {
                 let lan = srv.clone();
                 tokio::spawn(async move {
                     let Some(me) = lan.identity() else { return };
-                    if let Ok((cl, name)) = handshake_server(s, &me).await {
-                        lan.add_peer(cl, &name, from.ip());
+                    let port = *lan.port.lock().unwrap();
+                    if let Ok(m) = handshake_server(s, &me, port).await {
+                        lan.add_peer(&m.cl, &m.hello, from.ip());
+                        if m.hello["want"] == "control" {
+                            lan.accept_control(m, from.ip()).await;
+                        }
                     }
                 });
             }
@@ -381,8 +532,9 @@ fn check(lan: &Arc<Lan>, addr: SocketAddr) {
     let lan = lan.clone();
     tokio::spawn(async move {
         let Some(me) = lan.identity() else { return };
-        match handshake_client(addr, &me).await {
-            Ok((cl, name)) => lan.add_peer(cl, &name, addr.ip()),
+        let port = *lan.port.lock().unwrap();
+        match handshake_client(addr, &me, "", port).await {
+            Ok(m) => lan.add_peer(&m.cl, &m.hello, addr.ip()),
             Err(e) if e != "是本机" => {
                 // 验证不通过（别的域、被吊销、不是 rdesk）：不显示；之前验证过的这次去掉
                 let ip = addr.ip().to_string();
@@ -518,24 +670,22 @@ mod tests {
             trust: vec![cert::public_of(ca)],
             revoked: vec![],
             name: name.into(),
+            info: serde_json::json!({"os": "linux", "desktop": false, "shell": true, "ver": "9.9.9"}),
         }
     }
 
-    async fn pair(
-        a: &Identity,
-        b: &Identity,
-    ) -> (
-        Result<(cert::Claims, String), String>,
-        Result<(cert::Claims, String), String>,
-    ) {
+    type R = Result<(cert::Claims, String), String>;
+
+    async fn pair(a: &Identity, b: &Identity) -> (R, R) {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         let b = b.clone();
+        let name = |m: Met| (m.cl, m.hello["name"].as_str().unwrap_or("").to_string());
         let srv = tokio::spawn(async move {
             let (s, _) = l.accept().await.unwrap();
-            handshake_server(s, &b).await
+            handshake_server(s, &b, 1234).await.map(name)
         });
-        let r = handshake_client(addr, a).await;
+        let r = handshake_client(addr, a, "", 4321).await.map(name);
         (r, srv.await.unwrap())
     }
 
@@ -573,6 +723,82 @@ mod tests {
         assert!(rb.is_err());
     }
 
+    /// 被控方：监听一个端口，握手后按 want 处理（与 spawn 里的来访者处理相同）。
+    async fn serve_one(lan: Arc<Lan>) -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        *lan.port.lock().unwrap() = port;
+        tokio::spawn(async move {
+            while let Ok((s, from)) = l.accept().await {
+                let me = lan.identity().unwrap();
+                if let Ok(m) = handshake_server(s, &me, port).await {
+                    lan.add_peer(&m.cl, &m.hello, from.ip());
+                    if m.hello["want"] == "control" {
+                        lan.accept_control(m, from.ip()).await;
+                    }
+                }
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn direct_control() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as M;
+        let ca = cert::signing_key(&cert::new_seed()).unwrap();
+        let (a, b) = (Lan::new(), Lan::new());
+        a.set_identity(ident(&ca, "111111111", "pc-a"));
+        b.set_identity(ident(&ca, "222222222", "pc-b"));
+        let port = serve_one(b.clone()).await;
+        // A 先发现 B（普通握手），记下 B 的端口与能力
+        let me = a.identity().unwrap();
+        let m = handshake_client(SocketAddr::from(([127, 0, 0, 1], port)), &me, "", 0)
+            .await
+            .unwrap();
+        a.add_peer(&m.cl, &m.hello, "127.0.0.1".parse().unwrap());
+        let p = &a.peers()[0];
+        assert_eq!(
+            (
+                p.id.as_str(),
+                p.port,
+                p.os.as_str(),
+                p.desktop,
+                p.version.as_str()
+            ),
+            ("222222222", port, "linux", false, "9.9.9")
+        );
+
+        // B 禁止远程：拒绝
+        assert!(a
+            .open_control("222222222")
+            .await
+            .unwrap_err()
+            .contains("禁止"));
+        assert!(a.open_control("999999999").await.is_err());
+
+        // B 接受直连：同一条连接升级为 WebSocket，双向收发
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        b.set_direct(Some(tx));
+        let (mut ws_a, peer) = a.open_control("222222222").await.unwrap();
+        assert_eq!(peer.name, "pc-b");
+        let d = rx.recv().await.unwrap();
+        assert_eq!((d.name.as_str(), d.id.as_str()), ("pc-a", "111111111"));
+        let mut ws_b = d.ws;
+        ws_a.send(M::Text(r#"{"type":"shell_open","sid":"s1"}"#.into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            ws_b.next().await.unwrap().unwrap().to_text().unwrap(),
+            r#"{"type":"shell_open","sid":"s1"}"#
+        );
+        ws_b.send(M::Binary(vec![0xff, 0xd8, 1])).await.unwrap();
+        assert_eq!(
+            ws_a.next().await.unwrap().unwrap().into_data(),
+            vec![0xff, 0xd8, 1]
+        );
+    }
+
     #[test]
     fn tailscale_status() {
         let j = br#"{"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"]},
@@ -602,25 +828,27 @@ mod tests {
         let lan = Lan::new();
         let a = ident(&ca, "111111111", "pc-a");
         let b = ident(&ca, "222222222", "pc-b");
+        let cb = cert::claims(&b.cert).unwrap();
+        let hb = serde_json::json!({"name": "pc-b", "port": 5555});
         lan.set_identity(a.clone());
-        lan.add_peer(
-            cert::claims(&b.cert).unwrap(),
-            "pc-b",
-            "192.168.1.9".parse().unwrap(),
-        );
+        lan.add_peer(&cb, &hb, "192.168.1.9".parse().unwrap());
         assert_eq!(lan.peers().len(), 1);
-        assert_eq!(lan.to_json()["peers"][0]["addr"], "192.168.1.9");
+        let j = lan.to_json();
+        assert_eq!(
+            (
+                j["peers"][0]["addr"].as_str(),
+                j["peers"][0]["port"].as_u64(),
+                j["peers"][0]["desktop"].as_bool()
+            ),
+            (Some("192.168.1.9"), Some(5555), Some(true))
+        );
         // 吊销列表更新后去掉
         let mut a2 = a.clone();
         a2.revoked = vec![b.pk()];
         lan.set_identity(a2);
         assert!(lan.peers().is_empty());
         // 换域清空
-        lan.add_peer(
-            cert::claims(&b.cert).unwrap(),
-            "pc-b",
-            "192.168.1.9".parse().unwrap(),
-        );
+        lan.add_peer(&cb, &hb, "192.168.1.9".parse().unwrap());
         let other = cert::signing_key(&cert::new_seed()).unwrap();
         let mut a3 = a.clone();
         a3.trust = vec![cert::public_of(&other)];

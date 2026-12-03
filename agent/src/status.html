@@ -252,7 +252,7 @@ function render(d) {
         `证书指纹 ${p.fp}${p.domain ? '，域 ' + p.domain : ''}`)).join('')
     : row('局域网发现', lan.error ? `<span class="err">${esc(lan.error)}</span>` : na('同一局域网或 Tailscale 网络里暂未发现本域的其他设备'), `监听端口 ${lan.port}，mDNS 服务 _rdesk._tcp；装了 Tailscale 时也探测 tailnet 里的节点`);
   $('#groups').innerHTML = sect('连接', conn) + sect('权限与能力', caps)
-    + (lan ? sect(`附近的本域设备${lan.peers?.length ? ' · ' + lan.peers.length : ''}`, lanRows) : '');
+    + (lan ? sect(`附近的本域设备${lan.peers?.length ? ' · ' + lan.peers.length : ''}`, lanRows, lan.peers?.length ? ' <a class="btn sm" href="/remote/" style="margin-left:auto" title="不经服务器，直接远程这些设备">直连控制台</a>' : '') : '');
   // 正在进行的画面会话：连接质量
   $('#streams').innerHTML = d.streams.map(s => {
     const a = s.agent || {}, w = s.view || {};

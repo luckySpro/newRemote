@@ -37,6 +37,7 @@ agent/             Rust：一体化二进制 rdesk-agent（feature agent = 被�
                    cluster.rs 多服务器（节点互联、在线表同步、跨节点转发查看会话，见 docs/cluster.md）、certs.rs 设备证书签发与吊销
   src/cert.rs      设备证书（Ed25519 签发/校验/挑战签名，客户端与服务端共用，见 docs/device-certs.md）
   src/lan.rs       局域网/虚拟内网发现：mDNS `_rdesk._tcp`（ZeroTier 也走它）+ `tailscale status --json` 探测 tailnet 节点，TCP 47801 证书互验握手，结果显示在本机状态页（见 docs/lan-discovery.md；--lan off 关闭）
+  src/direct.rs    直连控制台：本机页面 /remote/ 复用管理后台网页，/api/* 与 /ws/view 由本机模拟，经 lan.rs 证书互验后的 WebSocket 直接控制附近设备
   src/webrtc.rs    str0m 会话、多网卡 host 候选、STUN srflx、OpenH264 编码线程
   src/capture/     采集：Win/Mac=xcap，Linux=x11rb；无桌面→仅 Shell；RDESK_TEST_PATTERN=1 测试图案
   src/input/       键鼠：enigo（Linux 走 x11rb+XTest）
@@ -103,8 +104,8 @@ CI 全平台编译通过（服务端 5 平台 + 客户端 win-x64/linux-x64,arm6
 
 1. ✅ CI 全平台编译通过，修 Windows 编译问题（下一步：Windows 真机验证）
 2. 账号与设备身份：✅ 设备证书签发与吊销（docs/device-certs.md）；待做：设备间互验（随直连一起）、账号根密钥（助记词/Passkey 备份）
-3. 客户端一体化：✅ 局域网 mDNS 发现 + 证书互验（docs/lan-discovery.md）；待做：Agent 内置本机控制台（localhost）、局域网直连控制
-4. 网络提供者：✅ Tailscale/Headscale（tailscale status 列节点 → 47801 握手互验）、ZeroTier（mDNS 直接可用）；待做：经这些网络直连控制
+3. 客户端一体化：✅ 局域网 mDNS 发现 + 证书互验（docs/lan-discovery.md）；✅ 本机直连控制台 + 局域网/Tailscale 直连控制（被控策略与经服务器时相同，禁止远程的拒绝）
+4. 网络提供者：✅ Tailscale/Headscale（tailscale status 列节点 → 47801 握手互验）、ZeroTier（mDNS 直接可用），经这些网络直连控制 ✅
 5. 多碰头节点（节点间同步在线表）+ 中继迁入 Rust 使客户端可当超级节点 + DHT 兜底
 6. 体验：HTTPS/自动证书、VideoToolbox/Media Foundation 硬件编码、30fps 与静止降帧、AV1/VP9 协商、中文输入（剪贴板粘贴）、文件传输、审计录屏
 
