@@ -106,4 +106,5 @@ CI 全平台编译通过（服务端 5 平台 + 客户端 win-x64/linux-x64,arm6
 - 管理后台网页（`server/web/`）编译期内嵌进 Rust 二进制：改了网页必须重新编译
 - **不要提交**：`logs/`（含云端凭证）、`deploy/`、`*.pem`、构建产物（见 `.gitignore`）
 - 服务端启动：`rdesk-agent server [参数]`（或把瘦服务端命名为 rdesk-server 直接运行），参数：`-agent-token(可空) -admin-pass -public-ip -turn-port(3478) -relay-ports(49160-49200) -data(域数据) -allow-register -no-auth(仅测试)`；云防火墙放行 TCP 8080、UDP 3478、UDP 49160-49200
+- 后台账号：`POST /api/account{old,username,password}` 改自己的用户名/密码（系统管理员与域成员通用，旧会话失效）；系统管理员改过后存于 `-data` 同目录 `admin.json`（PBKDF2），优先于 `-admin-user/-admin-pass`，删除该文件即恢复启动参数账号
 - 服务端测试：`cd agent && cargo test server::`（含从 Go 版 domain_test.go 移植的 HTTP 端到端用例）；Go 版 `cd server && go test ./...` 仍保留到阶段 6

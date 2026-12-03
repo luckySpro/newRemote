@@ -370,11 +370,13 @@
     <section id="pgDomain" hidden><div id="panelBox"></div></section>
 
     <section id="pgAccount" hidden>
-      <div class="page-head"><div><h1>账号</h1><p>当前登录信息与密码</p></div></div>
+      <div class="page-head"><div><h1>账号</h1><p>当前登录信息、用户名与密码</p></div></div>
       <div class="card sec"><h2>登录信息</h2><dl class="kv" id="acInfo"></dl></div>
-      <div class="card sec" id="acPw"><h2>修改密码</h2>
-        <div class="row"><input class="ipt" id="pwOld" type="password" placeholder="原密码" autocomplete="current-password"><input class="ipt" id="pwNew" type="password" placeholder="新密码（≥8 位）" autocomplete="new-password"><button class="btn" id="pwSave">保存</button></div></div>
-      <div class="card sec" id="acSys" hidden><h2>修改密码</h2><div class="muted">系统管理员密码由服务端启动参数 <b>-admin-pass</b>（或环境变量）设定，修改后重启服务端生效。</div></div>
+      <div class="card sec" id="acEdit"><h2>修改用户名和密码</h2>
+        <div class="muted" style="margin-bottom:10px">只填要改的项，留空表示不改；都需要输入当前密码确认。修改后其他已登录的地方需要重新登录。</div>
+        <div class="row"><input class="ipt" id="acUser" placeholder="新用户名" autocomplete="username"><input class="ipt" id="pwNew" type="password" placeholder="新密码（≥8 位，留空不改）" autocomplete="new-password"><input class="ipt" id="pwNew2" type="password" placeholder="再次输入新密码" autocomplete="new-password"></div>
+        <div class="row" style="margin-top:8px"><input class="ipt" id="pwOld" type="password" placeholder="当前密码" autocomplete="current-password"><button class="btn pri" id="pwSave">保存</button></div>
+        <div class="muted" id="acSysTip" hidden style="margin-top:10px">系统管理员账号修改后保存在服务端数据目录的 <b>admin.json</b>，此后启动参数 <b>-admin-user / -admin-pass</b> 不再生效；忘记密码时删除该文件并重启服务端即可恢复为启动参数里的账号。</div></div>
     </section>
   </main>
 </div>
@@ -648,10 +650,21 @@ function renderAccount() {
   const sys = me.role === 'system';
   $('#acInfo').innerHTML = `<dt>用户名</dt><dd>${esc(me.user)}</dd><dt>角色</dt><dd>${ROLE[me.role] || esc(me.role)}</dd>
     ${sys ? '' : `<dt>所属域</dt><dd>${esc(me.domain_name || me.domain)}（${esc(me.domain)}）</dd>`}`;
-  $('#acPw').hidden = sys; $('#acSys').hidden = !sys;
+  $('#acSysTip').hidden = !sys;
+  $('#acUser').value = me.user || '';
 }
 $('#pwSave').onclick = async () => {
-  try { await api('/api/password', { old: $('#pwOld').value, new: $('#pwNew').value }); alert('密码已修改'); $('#pwOld').value = $('#pwNew').value = ''; } catch (e) { alert(e.message); }
+  const username = $('#acUser').value.trim(), password = $('#pwNew').value, old = $('#pwOld').value;
+  if (!username) return alert('用户名不能为空');
+  if (password !== $('#pwNew2').value) return alert('两次输入的新密码不一致');
+  if (username === me.user && !password) return alert('没有要修改的内容');
+  if (!old) return alert('请输入当前密码');
+  try {
+    await api('/api/account', { old, username, password });
+    $('#pwOld').value = $('#pwNew').value = $('#pwNew2').value = '';
+    await loadMe(); renderAccount();
+    alert('已保存' + (password ? '，下次请用新密码登录' : ''));
+  } catch (e) { alert(e.message); }
 };
 
 function emptyHtml() {

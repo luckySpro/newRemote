@@ -137,7 +137,7 @@ fn sha256_hex(s: &str) -> String {
 }
 
 /// 与 Go 一致：salt 字符串按原始字节使用，结果为无填充标准 base64。
-fn hash_password(pass: &str, salt: &str) -> String {
+pub(super) fn hash_password(pass: &str, salt: &str) -> String {
     let mut out = [0u8; 32];
     pbkdf2::pbkdf2_hmac::<Sha256>(pass.as_bytes(), salt.as_bytes(), PBKDF2_ITER, &mut out);
     STANDARD_NO_PAD.encode(out)
@@ -184,7 +184,7 @@ fn valid_username(u: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.@-".contains(&c))
 }
 
-fn check_creds(user: &str, pass: &str) -> Result<()> {
+pub(super) fn check_creds(user: &str, pass: &str) -> Result<()> {
     if !valid_username(user) {
         return Err(DomainError::BadUsername);
     }
@@ -519,6 +519,45 @@ impl DomainStore {
         self.save(&ds)
     }
 
+    /// 成员修改自己的用户名和/或密码（须验证当前密码），返回修改后的用户名。
+    /// new_user / new_pass 为空表示不改；改名不影响角色，邀请记录里的“创建人”保留原名。
+    pub fn update_account(
+        &self,
+        domain: &str,
+        user: &str,
+        old: &str,
+        new_user: &str,
+        new_pass: &str,
+    ) -> Result<String> {
+        self.authenticate(domain, user, old)?;
+        let name = if new_user.is_empty() { user } else { new_user };
+        if !valid_username(name) {
+            return Err(DomainError::BadUsername);
+        }
+        if !new_pass.is_empty() {
+            check_creds(name, new_pass)?;
+        }
+        let cred = (!new_pass.is_empty()).then(|| {
+            let salt = rand_token(16);
+            let hash = hash_password(new_pass, &salt); // 哈希较慢，放在锁外
+            (salt, hash)
+        });
+        let mut ds = self.domains.lock().unwrap();
+        let d = ds.get_mut(domain).ok_or(DomainError::NoDomain)?;
+        if name != user && d.users.contains_key(name) {
+            return Err(DomainError::UserExists);
+        }
+        let mut u = d.users.remove(user).ok_or(DomainError::NoUser)?;
+        u.username = name.to_string();
+        if let Some((salt, hash)) = cred {
+            u.salt = salt;
+            u.hash = hash;
+        }
+        d.users.insert(name.to_string(), u);
+        self.save(&ds)?;
+        Ok(name.to_string())
+    }
+
     /// 返回设备注册令牌（管理员及以上可见）。
     pub fn enroll_token(&self, domain: &str, actor: &str) -> Result<String> {
         self.with_actor(domain, actor, ROLE_ADMIN, |d, _| Ok(enroll_token(d)))
@@ -705,6 +744,47 @@ mod tests {
         let (code4, inv4) = s.create_invite("acme", "boss", ROLE_MEMBER, 1, 1).unwrap();
         s.revoke_invite("acme", "boss", &inv4.id).unwrap();
         assert_eq!(s.join("acme", &code4, "frank", "password1"), Err(BadInvite));
+    }
+
+    #[test]
+    fn update_account() {
+        let s = mem();
+        must_register(&s, "acme", "boss");
+        let (code, _) = s.create_invite("acme", "boss", ROLE_MEMBER, 1, 1).unwrap();
+        s.join("acme", &code, "alice", "password1").unwrap();
+        assert_eq!(
+            s.update_account("acme", "boss", "wrong", "boss2", ""),
+            Err(DomainError::BadLogin)
+        );
+        assert_eq!(
+            s.update_account("acme", "boss", "password1", "alice", ""),
+            Err(DomainError::UserExists)
+        );
+        assert_eq!(
+            s.update_account("acme", "boss", "password1", "bo|ss", ""),
+            Err(DomainError::BadUsername)
+        );
+        assert_eq!(
+            s.update_account("acme", "boss", "password1", "", "short"),
+            Err(DomainError::WeakPassword)
+        );
+        assert_eq!(
+            s.update_account("acme", "boss", "password1", "chief", "password2"),
+            Ok("chief".into())
+        );
+        assert_eq!(s.role("acme", "boss"), None);
+        assert_eq!(
+            s.authenticate("acme", "chief", "password2"),
+            Ok(ROLE_OWNER.into())
+        );
+        assert_eq!(
+            s.update_account("acme", "chief", "password2", "", "password3"),
+            Ok("chief".into())
+        );
+        assert_eq!(
+            s.authenticate("acme", "chief", "password3"),
+            Ok(ROLE_OWNER.into())
+        );
     }
 
     #[test]
