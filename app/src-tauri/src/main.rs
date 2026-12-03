@@ -31,6 +31,11 @@ const ACTION_HOST: &str = "rdesk.app";
 /// 当前显示的页面："local" 或 "console"
 struct Active(Mutex<&'static str>);
 
+/// 远程管理要切到的子页面（devices / overview …），等管理后台页面加载完成后再切过去（show_page_js）。
+/// 不把 #页面 写进 WebView 加载的地址：macOS 上 WKWebView 由 App 发起的加载走 HTTP 代理（如 Clash）时，
+/// 会把 #片段 一起发给服务器，服务器把 “/#devices” 当成路径，已登录时回 404 page not found。
+struct ConsolePage(Mutex<Option<String>>);
+
 fn agent_path() -> std::path::PathBuf {
     let exe = std::env::current_exe().unwrap_or_default();
     exe.with_file_name(if cfg!(windows) { "rdesk-agent.exe" } else { "rdesk-agent" })
@@ -145,6 +150,32 @@ fn on_load(v: Webview, p: PageLoadPayload<'_>) {
     }
 }
 
+/// 管理后台加载完成：同步色境；有待切换的子页面且已进入后台主页（不是登录页）时切过去
+fn on_console_load(v: Webview, p: PageLoadPayload<'_>) {
+    if matches!(p.event(), PageLoadEvent::Finished) && p.url().path() == "/" {
+        let page = v.app_handle().state::<ConsolePage>().0.lock().unwrap().take();
+        if let Some(page) = page {
+            let _ = v.eval(show_page_js(&page));
+        }
+    }
+    on_load(v, p)
+}
+
+/// 切换管理后台子页面的脚本：用 history.replaceState 改 #片段再发 hashchange（页面按 hash 路由）。
+/// 不直接写 location.hash：App 发起加载的页面里改 hash，WKWebView 会当成一次新的加载，又把 #片段 发给服务器
+fn show_page_js(page: &str) -> String {
+    format!(
+        "history.replaceState(history.state, '', '#' + {page:?}); window.dispatchEvent(new HashChangeEvent('hashchange'))"
+    )
+}
+
+/// 去掉地址里的 #片段（见 ConsolePage）；返回去掉的片段
+fn take_fragment(u: &mut Url) -> Option<String> {
+    let f = u.fragment().filter(|f| !f.is_empty()).map(str::to_string);
+    u.set_fragment(None);
+    f
+}
+
 fn is_local(url: &Url) -> bool {
     url.scheme() == "tauri"
         || url.host_str() == Some("tauri.localhost")
@@ -209,9 +240,8 @@ fn switch_page(app: &AppHandle, to: &'static str, url: Option<Url>, page: Option
         if to == "console" {
             let url = match url.or_else(console_url) {
                 Some(mut u) => {
-                    if let Some(p) = &page {
-                        u.set_fragment(Some(p));
-                    }
+                    let frag = take_fragment(&mut u);
+                    *app.state::<ConsolePage>().0.lock().unwrap() = page.clone().or(frag);
                     u
                 }
                 None => {
@@ -225,8 +255,12 @@ fn switch_page(app: &AppHandle, to: &'static str, url: Option<Url>, page: Option
                 Some(v) => {
                     if v.url().map(|u| u.origin() != url.origin()).unwrap_or(true) {
                         let _ = v.navigate(url);
-                    } else if let Some(p) = &page {
-                        let _ = v.eval(format!("location.hash = {:?}", p));
+                    } else if v.url().map(|u| u.path() == "/").unwrap_or(false) {
+                        // 已在同一服务器的后台主页：直接切页面；在登录页时留到登录后（见 on_console_load）
+                        let pending = app.state::<ConsolePage>().0.lock().unwrap().take();
+                        if let Some(p) = pending {
+                            let _ = v.eval(show_page_js(&p));
+                        }
                     }
                 }
                 None => {
@@ -261,7 +295,7 @@ fn add_console(app: &AppHandle, url: Url) -> tauri::Result<()> {
     let size = w.inner_size()?.to_logical::<f64>(w.scale_factor()?);
     let b = WebviewBuilder::new("console", WebviewUrl::External(url))
         .user_agent(&user_agent())
-        .on_page_load(on_load)
+        .on_page_load(on_console_load)
         .on_download(|_, ev| {
             if let DownloadEvent::Requested { destination, .. } = ev {
                 if let (Some(dir), Some(name)) = (downloads_dir(), destination.file_name().map(|n| n.to_owned())) {
@@ -301,6 +335,7 @@ fn main() {
         // 再次打开 App（双击图标、开始菜单）：只把已有窗口调到前面
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app)))
         .manage(Active(Mutex::new("local")))
+        .manage(ConsolePage(Mutex::new(None)))
         .setup(|app| {
             // 开机自启时带 --hidden：只在托盘 / 菜单栏运行，不弹窗口
             let hidden = std::env::args().any(|a| a == "--hidden");
