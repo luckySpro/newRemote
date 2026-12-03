@@ -96,6 +96,10 @@
   .join .jhint { color: var(--text-3); font-size: 11.5px; overflow-wrap: anywhere; }
   .join .apply { border-top: 1px dashed var(--line); padding-top: 12px; margin-top: 4px; display: flex; flex-direction: column; gap: 8px; }
   .join .apply .btn { align-self: flex-start; }
+  .pwc { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .pwc .jrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; } .pwc .jrow .ipt { flex: 1; min-width: 140px; height: 32px; }
+  .pwc .jhint { color: var(--text-3); font-size: 11.5px; }
+  .pwd { font: 600 22px/1.1 var(--font-mono); letter-spacing: 3px; color: var(--kpi); user-select: all; }
   .msg { font-size: 12px; } .msg.ok { color: var(--ok); } .msg.err { color: var(--danger); }
   .rc { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
   .rcard { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 0; overflow: hidden; text-align: left; font: inherit; color: var(--text); cursor: default; display: flex; flex-direction: column; }
@@ -143,6 +147,25 @@
     <!-- 本机 -->
     <div class="page" id="pg-local">
       <section class="hero" id="hero" aria-label="本机设备 ID"><div class="empty">正在读取…</div></section>
+      <div class="grid2" id="pwArea">
+        <section class="sect"><h3>用设备 ID 连接其他电脑</h3>
+          <form class="box pwc" id="pcForm" autocomplete="off">
+            <div class="jrow"><input class="ipt" id="pc-id" placeholder="对方设备 ID（9 位数字）" aria-label="对方设备 ID" inputmode="numeric" spellcheck="false">
+              <input class="ipt" id="pc-pw" type="password" placeholder="访问密码" aria-label="对方的访问密码" spellcheck="false"></div>
+            <div class="jrow"><button class="btn pri" type="submit" data-kind="desktop">远程桌面</button><button class="btn" type="submit" data-kind="shell">远程终端</button><span class="msg" id="pc-msg"></span></div>
+            <div class="jhint">不同团队、不同服务器令牌的电脑也能连：输入对方告诉你的设备 ID 和临时密码（或永久密码）。密码只在两台电脑之间校验，服务器看不到。</div>
+          </form>
+        </section>
+        <section class="sect"><h3>本机访问密码</h3>
+          <div class="box">
+            <div class="row"><span class="k">临时密码</span><span class="v"><label><input type="checkbox" id="pw-temp-on"> 允许用临时密码连接这台电脑</label></span></div>
+            <div class="row"><span class="k">永久密码</span><span class="v"><span id="pw-perm-st" class="na">未设置</span></span></div>
+            <form class="row" id="permForm" autocomplete="off"><span class="k"></span><span class="v"><input class="ipt" id="pw-perm" type="password" placeholder="设置新的永久密码（至少 8 位）" aria-label="永久密码" style="flex:1;min-width:140px" autocomplete="new-password">
+              <button class="btn" type="submit">保存</button><button class="btn danger" type="button" id="pw-perm-clear" hidden>清除</button></span></form>
+            <div class="row"><span class="k">说明</span><span class="v na" id="pw-msg">临时密码在每次用它连接的会话结束后自动换新；永久密码用于无人值守的长期协作。同一来源连错 5 次会被锁定。</span></div>
+          </div>
+        </section>
+      </div>
       <div class="grid2" id="groups"></div>
       <div id="streams" class="grid2"></div>
     </div>
@@ -227,8 +250,10 @@ function render(d) {
   ].join('');
   $('#hero').innerHTML = `<div class="idb"><span class="lab">本机设备 ID</span>
       <div class="did"><span class="seal" aria-hidden="true"></span>${d.id ? `<b>${esc(fmtId(d.id))}</b><button class="btn icon" data-copy="${esc(d.id)}" type="button" title="复制设备 ID" aria-label="复制设备 ID"><svg><use href="#i-copy"/></svg></button>` : '<span class="na" style="font-size:18px">尚未分配</span>'}</div>
-      <span class="lab">把这串数字告诉对方，对方在“设备”里输入即可连接这台电脑。</span></div>
+      <span class="lab">把设备 ID 和下面的临时密码告诉对方，对方在 rdesk 里输入即可连接这台电脑。</span></div>
+    ${pwHero(d.pw)}
     <div class="chips">${chips}</div>`;
+  pwSync(d.pw);
   // 分组：连接 / 权限与能力 / 关于本机
   const conn = row('服务器', d.online ? `<span class="mono">${esc(d.server)}</span><span class="st"><i></i>已连接 ${dur(d.online_secs)}</span>`
       : `<span class="err">未连接${d.last_error ? '：' + esc(d.last_error) : ''}</span>`)
@@ -282,6 +307,53 @@ function render(d) {
     + (d.id ? `<span>本机 ID <span class="mono">${esc(fmtId(d.id))}</span></span>` : '')
     + `<span class="grow"></span><span>${esc(rdeskTheme.find(rdeskTheme.get().current)?.name || '')}</span><span>v${esc(i.version)}</span>`;
 }
+// 访问密码：顶部显示临时密码；设置区只更新状态文字，不重绘输入框
+function pwHero(p) {
+  if (!p) return '';
+  const body = p.paused_secs ? `<span class="err">密码错误次数过多，已暂停 ${Math.ceil(p.paused_secs / 60)} 分钟</span>`
+    : p.temp_on ? `<b class="pwd">${esc(p.temp)}</b><button class="btn icon" data-copy="${esc(p.temp)}" type="button" title="复制临时密码" aria-label="复制临时密码"><svg><use href="#i-copy"/></svg></button>
+        <button class="btn" id="pw-refresh" type="button" title="换一个新的临时密码，旧的立即失效">换一个</button>`
+    : '<span class="na">已关闭</span>';
+  return `<div class="idb" style="min-width:200px"><span class="lab">临时密码</span><div class="did">${body}</div>
+    <span class="lab">${p.perm_set ? '已设置永久密码，也可以用它连接' : '用过一次后自动换新'}</span></div>`;
+}
+function pwSync(p) {
+  $('#pwArea').hidden = !p;
+  if (!p) return;
+  const cb = $('#pw-temp-on'); if (document.activeElement !== cb) cb.checked = p.temp_on;
+  $('#pw-perm-st').textContent = p.perm_set ? '已设置' : '未设置';
+  $('#pw-perm-st').className = p.perm_set ? 'ok' : 'na';
+  $('#pw-perm-clear').hidden = !p.perm_set;
+}
+async function pwPost(body) {
+  const m = $('#pw-msg');
+  try {
+    const r = await (await fetch('/pw', { method: 'POST', headers: { 'X-Rdesk': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+    if (!r.ok) { m.textContent = r.error || '保存失败'; m.className = 'v err'; return false; }
+    m.className = 'v ok'; tick(); return true;
+  } catch { m.textContent = '保存失败：rdesk 后台可能已退出'; m.className = 'v err'; return false; }
+}
+document.addEventListener('click', e => { if (e.target.closest('#pw-refresh')) pwPost({ action: 'refresh' }).then(ok => ok && ($('#pw-msg').textContent = '已换新临时密码，旧的不能再用')); });
+$('#pw-temp-on').addEventListener('change', e => pwPost({ action: 'temp_on', on: e.target.checked }).then(ok => ok && ($('#pw-msg').textContent = e.target.checked ? '已允许用临时密码连接' : '已关闭临时密码')));
+$('#permForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const i = $('#pw-perm');
+  if (await pwPost({ action: 'perm', password: i.value })) { i.value = ''; $('#pw-msg').textContent = '永久密码已保存（只保存加盐后的派生值）'; }
+});
+$('#pw-perm-clear').addEventListener('click', () => pwPost({ action: 'perm', password: '' }).then(ok => ok && ($('#pw-msg').textContent = '已清除永久密码')));
+// 用设备 ID + 密码连接别人：换一次性票据后打开控制台页面
+$('#pcForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const kind = e.submitter?.dataset.kind || 'desktop', m = $('#pc-msg');
+  const id = $('#pc-id').value.replace(/\D/g, '');
+  m.className = 'msg'; m.textContent = '';
+  try {
+    const r = await (await fetch('/pw/ticket', { method: 'POST', headers: { 'X-Rdesk': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ id, password: $('#pc-pw').value }) })).json();
+    if (!r.ok) { m.className = 'msg err'; m.textContent = r.error; return; }
+    $('#pc-pw').value = '';
+    location.href = `/remote/?pid=${id}&t=${encodeURIComponent(r.ticket)}&kind=${kind}`;
+  } catch { m.className = 'msg err'; m.textContent = '连接失败：rdesk 后台可能已退出'; }
+});
 async function tick() {
   try { render(await (await fetch('/status.json', { cache: 'no-store' })).json()); }
   catch { $('#hero').innerHTML = '<div class="empty err">读取失败：rdesk 后台可能已退出</div>'; $('#sb').innerHTML = '<span class="st off"><i></i>后台未运行</span>'; }

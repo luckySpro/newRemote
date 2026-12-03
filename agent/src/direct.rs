@@ -4,10 +4,16 @@
 //! 浏览器 ⇄ 本机页面 `/ws/view?id=` ⇄（局域网 / Tailscale，设备证书互验后升级的 WebSocket）⇄ 对方客户端。
 //! 本机按服务器的规矩转发：先发 `session_info`，告诉对方 `viewer_join`；浏览器离开时发 `viewer_leave` + `stop`；
 //! 对方发 `kick_viewers` 时转成 `kicked` 给浏览器。消息内容不解析，与经服务器时完全相同。
+//!
+//! 设备 ID + 访问密码：本机页面先 POST /pw/ticket 换一张一次性票据，再打开 `/remote/?pid=ID&t=票据`；
+//! `/ws/view?id=&t=` 由本机经服务器 /ws/pview 用 SPAKE2 认证（pwauth.rs），通过后原样转发。不需要局域网发现。
 
 use crate::lan::Lan;
+use crate::stats::Local;
 use futures_util::{SinkExt, StreamExt};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::{protocol::Role, Message};
@@ -51,17 +57,46 @@ async fn json(s: &mut TcpStream, v: serde_json::Value) {
     reply(s, "200 OK", "application/json", v.to_string().as_bytes()).await;
 }
 
-/// 处理一个请求（Host 已由调用方检查过）。lan 为 None 表示局域网发现已关闭。
-pub async fn handle(mut s: TcpStream, req: &str, path: &str, lan: Option<Arc<Lan>>, port: u16) {
-    let Some(lan) = lan else {
-        return json_err(
-            &mut s,
-            "404 Not Found",
-            "局域网发现已关闭（--lan off），没有直连控制台",
-        )
-        .await;
-    };
+/// 访问密码连接的一次性票据：票据 → (设备 ID, 密码, 发放时间)。密码只在本机内存里停留到连接发起。
+static TICKETS: Mutex<Option<HashMap<String, (String, String, Instant)>>> = Mutex::new(None);
+const TICKET_TTL: Duration = Duration::from_secs(60);
+
+/// 本机页面提交的设备 ID + 密码 → 一次性票据（60 秒内有效，用一次即作废）。
+pub fn put_ticket(id: &str, pw: &str) -> String {
+    let mut b = [0u8; 16];
+    getrandom::getrandom(&mut b).expect("系统随机数不可用");
+    let t: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let mut g = TICKETS.lock().unwrap();
+    let m = g.get_or_insert_with(HashMap::new);
+    m.retain(|_, v| v.2.elapsed() < TICKET_TTL);
+    if m.len() < 64 {
+        m.insert(t.clone(), (id.to_string(), pw.to_string(), Instant::now()));
+    }
+    t
+}
+
+fn take_ticket(t: &str) -> Option<(String, String)> {
+    let mut g = TICKETS.lock().unwrap();
+    let (id, pw, at) = g.as_mut()?.remove(t)?;
+    (at.elapsed() < TICKET_TTL).then_some((id, pw))
+}
+
+/// 处理一个请求（Host 已由调用方检查过）。局域网发现关闭时只能用设备 ID + 密码连接。
+pub async fn handle(mut s: TcpStream, req: &str, path: &str, local: Arc<Mutex<Local>>, port: u16) {
+    let lan = local.lock().unwrap().lan.clone();
     let p = path.split('?').next().unwrap_or("");
+    if p == "/ws/view" && !query(path, "t").is_empty() {
+        return pw_view(s, req, path, local, port).await;
+    }
+    let Some(lan) = lan else {
+        return match p {
+            "/remote" | "/remote/" | "/api/ice" | "/api/server" | "/api/sessions" | "/api/devices" | "/api/me" => {
+                no_lan(s, p, port).await
+            }
+            _ if p.starts_with("/vendor/") => no_lan(s, p, port).await,
+            _ => json_err(&mut s, "404 Not Found", "局域网发现已关闭（--lan off），没有直连控制台").await,
+        };
+    };
     match p {
         "/remote" => {
             reply(
@@ -119,6 +154,98 @@ pub async fn handle(mut s: TcpStream, req: &str, path: &str, lan: Option<Arc<Lan
         },
         _ => json_err(&mut s, "404 Not Found", "直连控制台不支持这个功能").await,
     }
+}
+
+/// 局域网发现关闭时：控制台网页照常提供（只能用设备 ID + 密码连接），设备列表为空。
+async fn no_lan(mut s: TcpStream, p: &str, _port: u16) {
+    match p {
+        "/api/me" => json(&mut s, serde_json::json!({"user": "本机", "role": "member", "domain": "", "domain_name": "附近的设备", "direct": true, "ready": false})).await,
+        "/api/devices" | "/api/sessions" => json(&mut s, serde_json::json!([])).await,
+        "/api/ice" => json(&mut s, serde_json::json!({"iceServers": []})).await,
+        "/api/server" => json(&mut s, serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "direct": true})).await,
+        "/remote" => reply(&mut s, "301 Moved Permanently\r\nLocation: /remote/", "text/plain", b"").await,
+        "/remote/" => match web_file("index.html") {
+            Some((b, t)) => reply(&mut s, "200 OK", t, b).await,
+            None => json_err(&mut s, "404 Not Found", "这个版本的客户端没有内置控制台网页").await,
+        },
+        _ => match web_file(p.trim_start_matches('/')) {
+            Some((b, t)) => reply(&mut s, "200 OK", t, b).await,
+            None => reply(&mut s, "404 Not Found", "text/plain", b"not found").await,
+        },
+    }
+}
+
+/// 升级本机页面的 WebSocket（只接受本机页面自己发起的连接）。
+async fn upgrade(mut s: TcpStream, req: &str, port: u16) -> Option<tokio_tungstenite::WebSocketStream<TcpStream>> {
+    let origin = header(req, "Origin").unwrap_or("");
+    let ok_origin = [format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}")];
+    let Some(key) = header(req, "Sec-WebSocket-Key").filter(|_| ok_origin.iter().any(|o| o == origin)) else {
+        reply(&mut s, "403 Forbidden", "text/plain", b"forbidden").await;
+        return None;
+    };
+    let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
+    let head = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n");
+    s.write_all(head.as_bytes()).await.ok()?;
+    Some(tokio_tungstenite::WebSocketStream::from_raw_socket(s, Role::Server, None).await)
+}
+
+/// 设备 ID + 访问密码：经本机连着的服务器认证并连接对方设备，浏览器 ⇄ 服务器原样转发。
+async fn pw_view(s: TcpStream, req: &str, path: &str, local: Arc<Mutex<Local>>, port: u16) {
+    let ticket = take_ticket(query(path, "t"));
+    let Some(browser) = upgrade(s, req, port).await else { return };
+    let (mut bsink, mut bstream) = browser.split();
+    let err = |m: String| Message::Text(serde_json::json!({"type": "error", "msg": m}).to_string());
+    let Some((id, pw)) = ticket else {
+        let _ = bsink.send(err("连接已过期，请重新输入设备 ID 和密码".into())).await;
+        let _ = bsink.close().await;
+        return;
+    };
+    let (server, name, online) = {
+        let l = local.lock().unwrap();
+        (l.server.split(',').next().unwrap_or("").trim().to_string(), l.name.clone(), l.connected_since.is_some())
+    };
+    if server.is_empty() || !online {
+        let _ = bsink.send(err("本机还没有连上服务器，暂时不能用设备 ID 连接".into())).await;
+        let _ = bsink.close().await;
+        return;
+    }
+    let crate::pwauth::Dialed { ws, kind, ice } = match crate::pwauth::dial(&server, &id, &pw, &name).await {
+        Ok(x) => x,
+        Err(e) => {
+            let _ = bsink.send(err(e)).await;
+            let _ = bsink.close().await;
+            return;
+        }
+    };
+    drop(pw);
+    println!("用{}连接设备 {}", kind.label(), crate::agent::fmt_id(&id));
+    // 告诉网页认证已通过（网页收到后才开始画面/终端），并带上服务器的 STUN/TURN
+    let ready = serde_json::json!({"type": "pw_ready", "kind": kind.as_str(), "iceServers": ice});
+    if bsink.send(Message::Text(ready.to_string())).await.is_err() {
+        return;
+    }
+    let (mut psink, mut pstream) = ws.split();
+    loop {
+        tokio::select! {
+            m = bstream.next() => match m {
+                Some(Ok(m @ (Message::Text(_) | Message::Binary(_)))) => {
+                    if psink.send(m).await.is_err() { break; }
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                _ => {}
+            },
+            m = pstream.next() => match m {
+                Some(Ok(m @ (Message::Text(_) | Message::Binary(_)))) => {
+                    if bsink.send(m).await.is_err() { break; }
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                _ => {}
+            },
+        }
+    }
+    let _ = psink.close().await;
+    let _ = bsink.close().await;
+    println!("设备 {} 的密码连接已结束", crate::agent::fmt_id(&id));
 }
 
 async fn json_err(s: &mut TcpStream, status: &str, msg: &str) {
@@ -251,6 +378,9 @@ mod tests {
         assert_eq!(header(req, "sec-websocket-key"), Some("abc"));
         assert_eq!(query("/ws/view?id=123456789&x=1", "id"), "123456789");
         assert_eq!(query("/ws/view", "id"), "");
+        let t = put_ticket("123456789", "ABC123");
+        assert_eq!(take_ticket(&t), Some(("123456789".into(), "ABC123".into())));
+        assert_eq!(take_ticket(&t), None, "票据只能用一次");
         assert!(
             wants("/remote/")
                 && wants("/api/devices")

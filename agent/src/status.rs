@@ -183,6 +183,30 @@ fn save_theme(body: &[u8]) -> Result<(), String> {
     crate::desktop::save(&s).map_err(|e| format!("{e:#}"))
 }
 
+fn pw_action(pw: &crate::pwauth::Pw, body: &[u8]) -> Result<(), String> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| "请求格式错误".to_string())?;
+    match v["action"].as_str().unwrap_or("") {
+        "refresh" => pw.refresh_temp(),
+        "temp_on" => pw.set_temp_on(v["on"].as_bool().unwrap_or(true)),
+        "perm" => pw.set_perm(v["password"].as_str())?,
+        _ => return Err("未知操作".into()),
+    }
+    Ok(())
+}
+
+fn pw_ticket(body: &[u8]) -> Result<String, String> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| "请求格式错误".to_string())?;
+    let id: String = v["id"].as_str().unwrap_or("").chars().filter(|c| c.is_ascii_digit()).collect();
+    if id.len() != 9 || id.starts_with('0') {
+        return Err("请填写对方的 9 位设备 ID".into());
+    }
+    let pw = v["password"].as_str().unwrap_or("");
+    if pw.trim().is_empty() || pw.len() > 128 {
+        return Err("请填写访问密码".into());
+    }
+    Ok(crate::direct::put_ticket(&id, pw))
+}
+
 /// 色境样式与切换脚本：与管理后台共用 server/web/theme/ 下的同一份文件
 const REALMS_CSS: &str = include_str!("../../server/web/theme/realms.css");
 const REALM_JS: &str = include_str!("../../server/web/theme/realm.js");
@@ -233,9 +257,8 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
                 let trusted = req.lines().any(|l| l.eq_ignore_ascii_case("x-rdesk: 1"));
                 // 直连控制台（/remote/、/api/*、/ws/view）：附近本域设备不经服务器直接控制
                 if host_ok && crate::direct::wants(path) {
-                    let lan = local.lock().unwrap().lan.clone();
                     let path = path.to_string();
-                    crate::direct::handle(s, &req, &path, lan, port).await;
+                    crate::direct::handle(s, &req, &path, local, port).await;
                     return;
                 }
                 let forbidden = || ("403 Forbidden", "text/plain; charset=utf-8", "forbidden".to_string());
@@ -306,6 +329,32 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
                     if trusted {
                         let v = match save_theme(&body) {
                             Ok(()) => serde_json::json!({"ok": true}),
+                            Err(e) => serde_json::json!({"ok": false, "error": e}),
+                        };
+                        ("200 OK", "application/json", v.to_string())
+                    } else {
+                        forbidden()
+                    }
+                } else if req.starts_with("POST /pw ") {
+                    // 访问密码设置：{action: refresh | temp_on{on} | perm{password}}（空密码为清除）
+                    if trusted {
+                        let pw = local.lock().unwrap().pw.clone();
+                        let v = match pw {
+                            Some(pw) => match pw_action(&pw, &body) {
+                                Ok(()) => serde_json::json!({"ok": true, "pw": pw.view()}),
+                                Err(e) => serde_json::json!({"ok": false, "error": e}),
+                            },
+                            None => serde_json::json!({"ok": false, "error": "不支持访问密码"}),
+                        };
+                        ("200 OK", "application/json", v.to_string())
+                    } else {
+                        forbidden()
+                    }
+                } else if req.starts_with("POST /pw/ticket ") {
+                    // 用设备 ID + 密码连接别人：换一次性票据，随后打开 /remote/?pid=&t=
+                    if trusted {
+                        let v = match pw_ticket(&body) {
+                            Ok(t) => serde_json::json!({"ok": true, "ticket": t}),
                             Err(e) => serde_json::json!({"ok": false, "error": e}),
                         };
                         ("200 OK", "application/json", v.to_string())

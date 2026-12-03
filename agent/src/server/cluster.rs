@@ -41,6 +41,26 @@ struct Link {
     tx: mpsc::UnboundedSender<Frame>,
     devices: Vec<DeviceView>,
     kick: Arc<Notify>,
+    /// 对端节点支持“设备 ID + 访问密码”转发（hello 里带 pw）；旧节点不支持，不往那里转
+    pw: bool,
+}
+
+/// 访问密码认证阶段：经节点间连接与对端节点的查看者收发。
+struct LinkIo {
+    c: Arc<Cluster>,
+    link: u64,
+    bid: u64,
+    rx: mpsc::UnboundedReceiver<String>,
+}
+
+impl super::hub::PwIo for LinkIo {
+    async fn send(&mut self, t: String) -> bool {
+        self.c.send(self.link, text(serde_json::json!({"t": "msg", "bid": self.bid, "m": t})));
+        true
+    }
+    async fn recv(&mut self) -> Option<String> {
+        self.rx.recv().await
+    }
 }
 
 /// 本节点上的跨节点查看者（浏览器连在本节点，设备在对端节点）。
@@ -56,6 +76,8 @@ struct Served {
     dev: String,
     vid: u64,
     kick: Arc<Notify>,
+    /// 访问密码认证中：查看端消息先交给认证流程（认证通过后为 None）
+    pre: Option<mpsc::UnboundedSender<String>>,
 }
 
 /// 集群配置（cluster.json）。
@@ -272,7 +294,7 @@ impl Cluster {
 
     fn hello(&self) -> Frame {
         text(
-            serde_json::json!({"t": "hello", "node": self.node_id, "name": self.name(), "url": self.url()}),
+            serde_json::json!({"t": "hello", "node": self.node_id, "name": self.name(), "url": self.url(), "pw": true}),
         )
     }
 
@@ -399,6 +421,35 @@ impl Cluster {
         user: String,
         ip: String,
     ) {
+        self.bridge(sock, link, dev, user, ip, false).await
+    }
+
+    /// 对端节点是否支持访问密码连接的转发。
+    pub fn link_pw(&self, link: u64) -> bool {
+        self.links.lock().unwrap().get(&link).is_some_and(|l| l.pw)
+    }
+
+    /// 设备 ID + 访问密码连接，设备在对端节点：认证与之后的会话都由对端节点处理，本节点只转发。
+    pub async fn bridge_viewer_pw(
+        self: &Arc<Self>,
+        sock: axum::extract::ws::WebSocket,
+        link: u64,
+        dev: String,
+        user: String,
+        ip: String,
+    ) {
+        self.bridge(sock, link, dev, user, ip, true).await
+    }
+
+    async fn bridge(
+        self: &Arc<Self>,
+        sock: axum::extract::ws::WebSocket,
+        link: u64,
+        dev: String,
+        user: String,
+        ip: String,
+        pw: bool,
+    ) {
         use axum::extract::ws::Message;
         let bid = self.next();
         let kick = Arc::new(Notify::new());
@@ -415,7 +466,7 @@ impl Cluster {
         );
         self.send(
             link,
-            text(serde_json::json!({"t": "open", "bid": bid, "dev": dev, "user": user, "ip": ip})),
+            text(serde_json::json!({"t": "open", "bid": bid, "dev": dev, "user": user, "ip": ip, "pw": pw})),
         );
         let (mut sink, mut stream) = sock.split();
         let writer = tokio::spawn(async move {
@@ -469,8 +520,8 @@ impl Cluster {
         let Some(ViewerLink {
             vid,
             kick,
-            mut frames,
-            mut ctrl,
+            frames,
+            ctrl,
         }) = app.hub.attach_viewer(&dev, user, ip)
         else {
             let m = serde_json::json!({"type": "error", "msg": "device offline"}).to_string();
@@ -487,11 +538,71 @@ impl Cluster {
                 dev: dev.clone(),
                 vid,
                 kick: kick.clone(),
+                pre: None,
             },
         );
         let c = self.clone();
         let app = app.clone();
         tokio::spawn(async move {
+            c.pump(&app, link, bid, dev, ViewerLink { vid, kick, frames, ctrl }).await;
+        });
+    }
+
+    /// 对端节点转来的访问密码查看者：先在本节点跑认证，通过后与普通查看者一样转发。
+    fn serve_pw(self: &Arc<Self>, app: &Arc<App>, link: u64, bid: u64, dev: String, user: String, ip: String) {
+        let key = format!("pw:{ip}");
+        let fail = |c: &Arc<Self>, m: &str| {
+            let m = serde_json::json!({"type": "error", "msg": m}).to_string();
+            c.send(link, text(serde_json::json!({"t": "msg", "bid": bid, "m": m})));
+            c.send(link, text(serde_json::json!({"t": "close", "bid": bid})));
+        };
+        if app.auth.too_many(&key) {
+            return fail(self, "尝试次数过多，请稍后再试");
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        let kick = Arc::new(Notify::new());
+        self.served.lock().unwrap().insert(
+            (link, bid),
+            Served { dev: dev.clone(), vid: 0, kick: kick.clone(), pre: Some(tx) },
+        );
+        let c = self.clone();
+        let app = app.clone();
+        tokio::spawn(async move {
+            let mut io = LinkIo { c: c.clone(), link, bid, rx };
+            match app.hub.pw_run(&mut io, &dev, &user, &ip).await {
+                super::hub::PwResult::Ok(l) => {
+                    let gone = match c.served.lock().unwrap().get_mut(&(link, bid)) {
+                        Some(s) => {
+                            s.vid = l.vid;
+                            s.kick = l.kick.clone();
+                            s.pre = None;
+                            false
+                        }
+                        None => true,
+                    };
+                    if gone {
+                        app.hub.detach_viewer(&dev, l.vid);
+                        return;
+                    }
+                    c.pump(&app, link, bid, dev, l).await;
+                }
+                r => {
+                    if matches!(r, super::hub::PwResult::Wrong) {
+                        app.auth.fail(&key);
+                    }
+                    if c.served.lock().unwrap().remove(&(link, bid)).is_some() {
+                        c.send(link, text(serde_json::json!({"t": "close", "bid": bid})));
+                    }
+                }
+            }
+        });
+    }
+
+    /// 把挂在本节点设备上的查看者与对端节点之间双向转发，直到任一方断开。
+    async fn pump(self: &Arc<Self>, app: &Arc<App>, link: u64, bid: u64, dev: String, l: ViewerLink) {
+        let ViewerLink { vid, kick, mut frames, mut ctrl } = l;
+        let c = self.clone();
+        {
             use axum::extract::ws::Message;
             loop {
                 tokio::select! {
@@ -515,7 +626,7 @@ impl Cluster {
             if c.served.lock().unwrap().remove(&(link, bid)).is_some() {
                 c.send(link, text(serde_json::json!({"t": "close", "bid": bid})));
             }
-        });
+        }
     }
 
     fn on_frame(self: &Arc<Self>, app: &Arc<App>, link: u64, f: Frame) {
@@ -557,6 +668,7 @@ impl Cluster {
                     l.node = node.chars().take(64).collect();
                     l.name = s("name").chars().take(64).collect();
                     l.url = normalize_url(&s("url").chars().take(256).collect::<String>());
+                    l.pw = v["pw"].as_bool() == Some(true);
                 }
                 println!("节点已连接：{}（{}）", s("name"), s("url"));
                 app.hub.set_nodes(self.agent_nodes());
@@ -598,6 +710,7 @@ impl Cluster {
                         .collect();
                 }
             }
+            "open" if v["pw"].as_bool() == Some(true) => self.serve_pw(app, link, bid, s("dev"), s("user"), s("ip")),
             "open" => self.serve(app, link, bid, s("dev"), s("user"), s("ip")),
             "msg" => {
                 let m = s("m");
@@ -616,9 +729,13 @@ impl Cluster {
                     .lock()
                     .unwrap()
                     .get(&(link, bid))
-                    .map(|x| (x.dev.clone(), x.vid));
-                if let Some((dev, vid)) = sv {
-                    app.hub.viewer_input(&dev, vid, &m);
+                    .map(|x| (x.dev.clone(), x.vid, x.pre.clone()));
+                match sv {
+                    Some((_, _, Some(pre))) => {
+                        let _ = pre.send(m);
+                    }
+                    Some((dev, vid, None)) => app.hub.viewer_input(&dev, vid, &m),
+                    None => {}
                 }
             }
             "close" => {
@@ -689,6 +806,7 @@ impl Cluster {
                 tx,
                 devices: vec![],
                 kick: kick.clone(),
+                pw: false,
             },
         );
         loop {

@@ -3,7 +3,7 @@
 
 use crate::stats::{self, Local, StreamStats};
 use crate::notify::{self, Access};
-use crate::{capture, cert, clipboard, cursor, lan, desktop, files, input, service, shell, status, webrtc};
+use crate::{capture, cert, clipboard, cursor, lan, desktop, files, input, pwauth, service, shell, status, webrtc};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -459,9 +459,9 @@ type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<t
 
 /// 连接一台服务器的 /ws/agent。
 async fn connect(cfg: &Config, srv: &str, hint: &str, dev: &DeviceState) -> anyhow::Result<Ws> {
-    // pk：设备公钥，新版服务器据此签发设备证书（旧版服务器忽略）
+    // pk：设备公钥，新版服务器据此签发设备证书（旧版服务器忽略）；pw=1：支持设备 ID + 访问密码连接
     let url = format!(
-        "{}/ws/agent?token={}&id={}&name={}&os={}&arch={}&desktop={}&shell=1&ver={}&osver={}&uid={}&num={}&pk={}",
+        "{}/ws/agent?token={}&id={}&name={}&os={}&arch={}&desktop={}&shell=1&ver={}&osver={}&uid={}&num={}&pk={}&pw=1",
         srv.trim_end_matches('/'),
         enc(&cfg.token),
         enc(&cfg.id),
@@ -520,6 +520,10 @@ async fn session(
     let mut input_notice: Option<Instant> = None;
     let (ask_tx, mut ask_rx) = mpsc::unbounded_channel::<(u64, Option<bool>)>();
     let kick = |msg: &str| Message::Text(serde_json::json!({"type": "kick_viewers", "msg": msg}).to_string());
+    // 设备 ID + 访问密码（只在经服务器的会话里）：认证中的请求，与认证通过的控制端（vid → 密码种类）
+    let pw = if direct.is_none() { local.lock().unwrap().pw.clone() } else { None };
+    let mut pw_resp = pwauth::Responder::default();
+    let mut pw_granted: std::collections::HashMap<String, pwauth::Kind> = Default::default();
 
     let result = 'main: loop {
         tokio::select! {
@@ -535,6 +539,22 @@ async fn session(
                 let t = v["type"].as_str().unwrap_or("");
                 // 直连会话里的身份类消息只认服务器发的，对方设备发来的忽略
                 if direct.is_some() && matches!(t, "hello" | "cert") { continue; }
+                // 访问密码认证（服务器转来）：不属于控制类消息，不过被控策略的确认；禁止远程的设备一律拒绝
+                if matches!(t, "pw_hello" | "pw_a" | "pw_confirm") {
+                    let Some(pw) = &pw else { continue };
+                    let (reply, granted) = if cfg.access == Access::Deny {
+                        (Some(serde_json::json!({"type": "pw_fail", "aid": v["aid"], "msg": "该设备已禁止远程控制"})), None)
+                    } else {
+                        pw_resp.handle(pw, &v)
+                    };
+                    if let Some((aid, kind)) = granted {
+                        pw_granted.insert(aid.to_string(), kind);
+                    }
+                    if let Some(r) = reply {
+                        if let Err(e) = sink.send(Message::Text(r.to_string())).await { break Err(e.into()); }
+                    }
+                    continue;
+                }
                 if !approved && !matches!(t, "" | "hello" | "cert" | "stop" | "latency_probe" | "view_stats" | "viewer_join" | "viewer_leave") {
                     if cfg.access == Access::Deny {
                         if let Err(e) = sink.send(kick("该设备已禁止远程控制")).await { break Err(e.into()); }
@@ -604,8 +624,12 @@ async fn session(
                     Some("viewer_join") => {
                         let g = |k: &str| v[k].as_str().unwrap_or("").chars().take(64).collect::<String>();
                         // 直连：控制端名字用证书验证过的对方设备名，不信对方自报
-                        let (user, ip) = match direct { Some(d) => (d.to_string(), "直连".to_string()), None => (g("user"), g("ip")) };
+                        let (mut user, ip) = match direct { Some(d) => (d.to_string(), "直连".to_string()), None => (g("user"), g("ip")) };
                         let vid = viewer_key(direct, &v["vid"]);
+                        // 用访问密码连进来的控制端：名字是对方自报的，标明用的哪种密码
+                        if let Some(k) = pw_granted.get(&vid) {
+                            user = format!("{}（{}）", user.split('（').next().unwrap_or("").trim(), k.label());
+                        }
                         my_viewers.push(vid.clone());
                         let mut l = local.lock().unwrap();
                         l.viewers.retain(|x| x.0 != vid);
@@ -617,6 +641,13 @@ async fn session(
                     }
                     Some("viewer_leave") => {
                         let vid = viewer_key(direct, &v["vid"]);
+                        // 临时密码用过一次就换新（会话结束即失效）
+                        if pw_granted.remove(&vid) == Some(pwauth::Kind::Temp) {
+                            if let Some(pw) = &pw {
+                                pw.refresh_temp();
+                                println!("临时密码会话结束，已换新临时密码");
+                            }
+                        }
                         let mut l = local.lock().unwrap();
                         let had = !l.viewers.is_empty();
                         l.viewers.retain(|x| x.0 != vid);
@@ -1020,6 +1051,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
         id: id_hint(&dev, "", &candidates(&cfg.server, &dev)),
         cert: dev.cert.as_ref().and_then(CertState::view),
         lan: cfg.lan.then(lan::Lan::new),
+        pw: Some(Arc::new(pwauth::Pw::load(Some(state_path.with_file_name("pw.json"))))),
         host: cfg.id.clone(),
         name: cfg.name.clone(),
         desktop: cfg.desktop,

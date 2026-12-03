@@ -31,6 +31,8 @@ mod lan;
 mod notify;
 #[cfg(feature = "agent")]
 mod perm;
+#[cfg(feature = "agent")]
+mod pwauth;
 #[cfg(feature = "server")]
 mod server;
 #[cfg(feature = "agent")]

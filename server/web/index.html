@@ -944,7 +944,8 @@ async function startWebRTC() {
   if (!window.RTCPeerConnection) return fallbackToJpeg('浏览器不支持 WebRTC');
   sid = Math.random().toString(36).slice(2);
   live.prev = null; live.agent = null;
-  const ice = await (await fetch('/api/ice')).json().catch(() => ({ iceServers: [] }));
+  // 设备 ID + 密码连接：用服务器随认证结果给的 STUN/TURN（本机页面没有后台账号）
+  const ice = pwIce ? { iceServers: pwIce } : await (await fetch('/api/ice')).json().catch(() => ({ iceServers: [] }));
   // ?relay 强制走 TURN 中继，用于测试跨网络场景
   const forceRelay = new URLSearchParams(location.search).has('relay');
   pc = new RTCPeerConnection({ iceServers: ice.iceServers, iceTransportPolicy: forceRelay ? 'relay' : 'all' });
@@ -1012,9 +1013,11 @@ function stopShell() {
 }
 window.addEventListener('resize', () => { if (fit && term) fit.fit(); });
 
-let curDev = {}, kickMsg = '';
-function connect(id, name, kind = 'desktop', domain = '') {
+let curDev = {}, kickMsg = '', pwIce = null;
+// ticket：客户端本机页面“用设备 ID 连接”换来的一次性票据（经服务器用访问密码认证，通过后才开始画面/终端）
+function connect(id, name, kind = 'desktop', domain = '', ticket = '') {
   disconnect();
+  pwIce = null;
   jpegFrames = 0;
   curDev = { id, domain, kind, os: (devices.find(d => d.id === id) || {}).os || '' };
   kickMsg = '';
@@ -1023,11 +1026,11 @@ function connect(id, name, kind = 'desktop', domain = '') {
   $('#emptyTxt').textContent = '正在连接…';
   $('#empty').querySelector('.spin').hidden = false;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(`${proto}://${location.host}/ws/view?id=${encodeURIComponent(id)}&domain=${encodeURIComponent(domain)}`);
+  ws = new WebSocket(`${proto}://${location.host}/ws/view?id=${encodeURIComponent(id)}&domain=${encodeURIComponent(domain)}${ticket ? '&t=' + encodeURIComponent(ticket) : ''}`);
   const sock = ws;
   ws.binaryType = 'blob';
   $('#title').textContent = name || id;
-  ws.onopen = () => {
+  const begin = () => {
     $('#close').hidden = false;
     $('#fileBtn').hidden = false;
     if (kind === 'shell') { $('#kbd').hidden = true; $('#clipBtn').hidden = true; return startShell(); }
@@ -1036,11 +1039,13 @@ function connect(id, name, kind = 'desktop', domain = '') {
     zoom = { s: 1, x: 0, y: 0 }; applyZoom();
     startDesktop();
   };
+  ws.onopen = () => { if (ticket) $('#emptyTxt').textContent = '正在验证访问密码…'; else begin(); };
   ws.onmessage = async ev => {
     if (typeof ev.data === 'string') {
       const m = JSON.parse(ev.data);
       if (liveOnMessage(m)) return;
-      if (m.type === 'error') alert(m.msg);
+      if (m.type === 'pw_ready') { pwIce = m.iceServers || []; return begin(); }
+      if (m.type === 'error') { if (ticket) kickMsg = m.msg; else alert(m.msg); }
       else if (m.type === 'clipboard') onRemoteClipboard(m.text);
       else if (m.type === 'cursor') onCursor(m);
       else if (m.type === 'displays') onDisplays(m);
@@ -1681,6 +1686,13 @@ async function loadMe() {
   $('#clusterBtn').hidden = me.role !== 'system';
   // 由客户端本机页面提供的“直连控制台”：只列附近已验证的本域设备，没有账号、域、客户端下载等功能
   if (me.direct) {
+    // 本机页面“用设备 ID 连接”跳转过来：带着一次性票据直接打开会话（随即从地址栏去掉票据）
+    const sp = new URLSearchParams(location.search);
+    if (sp.get('pid') && sp.get('t')) {
+      const pid = sp.get('pid'), t = sp.get('t'), kind = sp.get('kind') === 'shell' ? 'shell' : 'desktop';
+      history.replaceState(null, '', location.pathname + location.hash);
+      setTimeout(() => connect(pid, '设备 ' + pid.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3'), kind, '', t), 0);
+    }
     $('#domainBtn').hidden = true;
     document.querySelectorAll('nav a[data-page="overview"], nav a[data-page="clients"], nav a[data-page="account"], #logout').forEach(el => el.hidden = true);
     $('#me').textContent = '直连控制台 · 不经服务器';
