@@ -41,6 +41,7 @@ pub struct AgentInfo {
     pub shell: bool,
     pub addr: String, // 接入时的来源 IP（服务端看到的地址）
     pub pk: String,   // 新版 Agent 的设备公钥（Ed25519，base64url）：带了才签发设备证书；旧版为空
+    pub pw: bool,     // Agent 支持“设备 ID + 访问密码”连接（pw=1）；旧版不支持，不给它发 pw_* 消息
 }
 
 impl AgentInfo {
@@ -65,6 +66,7 @@ impl AgentInfo {
             shell: g("shell") == "1",
             addr: String::new(),
             pk: Some(g("pk")).filter(|p| crate::cert::valid_public(p)).unwrap_or_default(),
+            pw: g("pw") == "1",
         })
     }
 }
@@ -91,6 +93,9 @@ pub struct DeviceView {
     /// 设备在线所在的其他服务器节点名（多服务器）；本节点的设备为空，不输出
     #[serde(skip_serializing_if = "String::is_empty")]
     pub node: String,
+    /// 设备支持“设备 ID + 访问密码”连接（新版 Agent）；旧版不输出
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pw: bool,
 }
 
 /// 活动会话（/api/sessions）：一个查看者连着一台设备。
@@ -164,6 +169,8 @@ struct Device {
     online_since: SystemTime,
     conn: Option<AgentConn>,
     viewers: HashMap<u64, ViewerHandle>,
+    /// 正在用访问密码认证的查看端：认证编号 aid → Agent 发回的 pw_* 消息
+    pending: HashMap<u64, mpsc::UnboundedSender<String>>,
 }
 
 /// devices.json 中的一条设备记录。
@@ -296,6 +303,7 @@ impl Hub {
                                     shell: r.shell,
                                     addr: r.addr,
                                     pk: r.pk,
+                                    pw: false,
                                 },
                                 key: r.key,
                                 domain: r.domain,
@@ -304,6 +312,7 @@ impl Hub {
                                 online_since: seen,
                                 conn: None,
                                 viewers: HashMap::new(),
+                                pending: HashMap::new(),
                             },
                         );
                     }
@@ -438,6 +447,7 @@ impl Hub {
                 addr: d.info.addr.clone(),
                 online_since: util::rfc3339(d.online_since),
                 node: String::new(),
+                pw: d.online && d.info.pw,
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -572,10 +582,12 @@ impl Hub {
                 online_since: SystemTime::now(),
                 conn: None,
                 viewers: HashMap::new(),
+                pending: HashMap::new(),
             });
             if let Some(old) = d.conn.take() {
                 old.kick.notify_one(); // 同一设备重连，踢掉旧连接
             }
+            d.pending.clear(); // 进行中的密码认证随旧连接作废
             if d.domain != domain {
                 // 设备换了域（用另一个域的注册令牌重新安装）：断开原域的查看者
                 for v in d.viewers.values() {
@@ -691,6 +703,14 @@ impl Hub {
                         }
                     });
                 }
+                // 访问密码认证的应答（pw_salt/pw_b/pw_ok/pw_fail）只发给对应的认证中查看端，不广播
+                Message::Text(t) if t.len() < 4096 && t.contains("\"pw_") => {
+                    if let Some(aid) = pw_aid(&t) {
+                        if let Some(p) = d.pending.get(&aid) {
+                            let _ = p.send(t.to_string());
+                        }
+                    }
+                }
                 Message::Text(t) => {
                     for v in d.viewers.values() {
                         let _ = v.ctrl.try_send(Message::Text(t.clone()));
@@ -712,6 +732,7 @@ impl Hub {
                 if d.conn.as_ref().is_some_and(|c| c.gen == gen) {
                     d.conn = None;
                     d.online = false;
+                    d.pending.clear();
                     self.save(&ds);
                 }
             }
@@ -724,7 +745,11 @@ impl Hub {
 
     /// 把一个查看者挂到在线设备上：告诉查看端双方 IP、告诉 Agent 有控制端接入。设备不在线返回 None。
     pub fn attach_viewer(&self, id: &str, user: String, ip: String) -> Option<ViewerLink> {
-        let vid = self.next_id();
+        self.attach_viewer_as(id, self.next_id(), user, ip)
+    }
+
+    /// 同 attach_viewer，但指定查看者编号（访问密码认证通过的查看者沿用认证编号，Agent 据此知道是谁）。
+    fn attach_viewer_as(&self, id: &str, vid: u64, user: String, ip: String) -> Option<ViewerLink> {
         let kick = Arc::new(Notify::new());
         let (frames_tx, frames_rx) = watch::channel(None);
         let (ctrl_tx, ctrl_rx) = mpsc::channel::<Message>(CTRL_QUEUE);
@@ -783,7 +808,7 @@ impl Hub {
 
     /// id 为数字设备 ID（已由 resolve 做过权限检查）；空串表示设备不存在或无权限，回 device offline。
     pub async fn handle_viewer(self: &Hub, sock: WebSocket, id: String, user: String, ip: String) {
-        let (mut sink, mut stream) = sock.split();
+        let (mut sink, stream) = sock.split();
         let Some(link) = self.attach_viewer(&id, user, ip) else {
             let _ = sink
                 .send(json(
@@ -793,6 +818,17 @@ impl Hub {
             let _ = sink.close().await;
             return;
         };
+        self.pump_viewer(sink, stream, &id, link).await;
+    }
+
+    /// 已挂上设备的查看者：双向转发直到任一方断开。
+    async fn pump_viewer(
+        &self,
+        mut sink: futures_util::stream::SplitSink<WebSocket, Message>,
+        mut stream: futures_util::stream::SplitStream<WebSocket>,
+        id: &str,
+        link: ViewerLink,
+    ) {
         let ViewerLink { vid, kick, mut frames, mut ctrl } = link;
         // 由浏览器决定传输方式：先发 webrtc_offer，失败再发 start（JPEG 兜底）
 
@@ -818,14 +854,182 @@ impl Hub {
             };
             let Some(Ok(msg)) = msg else { break };
             match msg {
-                Message::Text(t) => self.viewer_input(&id, vid, &t),
+                Message::Text(t) => self.viewer_input(id, vid, &t),
                 Message::Close(_) => break,
                 _ => {}
             }
         }
 
         writer.abort();
-        self.detach_viewer(&id, vid);
+        self.detach_viewer(id, vid);
+    }
+}
+
+/// 访问密码认证时查看端一侧的收发（本节点的浏览器连接，或经节点间连接转来的查看者）。
+pub trait PwIo {
+    /// 发一条文本消息给查看端；查看端已断开返回 false
+    async fn send(&mut self, t: String) -> bool;
+    /// 收查看端的下一条文本消息；断开返回 None
+    async fn recv(&mut self) -> Option<String>;
+}
+
+/// 访问密码认证的结果。
+pub enum PwResult {
+    /// 认证通过，查看者已挂到设备上
+    Ok(ViewerLink),
+    /// 密码错误（计入来源 IP 的失败次数）
+    Wrong,
+    /// 其它原因结束（设备离线、不支持、超时、查看端断开），已告诉查看端原因
+    Ended,
+}
+
+/// 整个认证阶段的时限。
+const PW_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 访问密码消息里的认证编号（aid）。
+fn pw_aid(t: &str) -> Option<u64> {
+    let v: serde_json::Value = serde_json::from_str(t).ok()?;
+    v["type"].as_str()?.starts_with("pw_").then_some(())?;
+    v["aid"].as_u64()
+}
+
+/// 查看端发来的认证消息：只放行 pw_a / pw_confirm，只保留已知字段，并由服务端填上 aid。
+fn pw_from_viewer(t: &str, aid: u64) -> Option<String> {
+    if t.len() > 2048 {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(t).ok()?;
+    let keys: &[&str] = match v["type"].as_str()? {
+        "pw_a" => &["a1", "a2"],
+        "pw_confirm" => &["c1", "c2"],
+        _ => return None,
+    };
+    let mut out = serde_json::json!({"type": v["type"], "aid": aid});
+    for k in keys {
+        out[*k] = serde_json::Value::String(v[*k].as_str()?.chars().take(200).collect());
+    }
+    Some(out.to_string())
+}
+
+impl Hub {
+    /// 设备 ID + 访问密码：开始一次认证。设备须在本节点在线且支持密码连接。
+    /// 告诉 Agent 有人要用密码连接（pw_hello，带来源 IP 供 Agent 按来源锁定），Agent 的应答从返回的通道收。
+    fn pw_begin(&self, id: &str, ip: &str) -> Result<(u64, mpsc::UnboundedReceiver<String>), &'static str> {
+        let aid = self.next_id();
+        let mut ds = self.devices.lock().unwrap();
+        let d = ds.get_mut(id).filter(|d| d.conn.is_some()).ok_or("device offline")?;
+        if !d.info.pw {
+            return Err("对方客户端版本较旧，不支持用访问密码连接，请先升级");
+        }
+        if d.pending.len() >= 16 {
+            return Err("对方设备正忙，请稍后再试");
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        d.pending.insert(aid, tx);
+        if let Some(c) = &d.conn {
+            let _ = c.tx.send(json(serde_json::json!({"type": "pw_hello", "aid": aid, "ip": ip})));
+        }
+        Ok((aid, rx))
+    }
+
+    fn pw_end(&self, id: &str, aid: u64) {
+        if let Some(d) = self.devices.lock().unwrap().get_mut(id) {
+            d.pending.remove(&aid);
+        }
+    }
+
+    fn pw_to_agent(&self, id: &str, t: String) {
+        if let Some(c) = self.devices.lock().unwrap().get(id).and_then(|d| d.conn.as_ref()) {
+            let _ = c.tx.send(Message::Text(t.into()));
+        }
+    }
+
+    /// 访问密码认证：在查看端与 Agent 之间转发 SPAKE2 消息（服务端不知道密码，只看得到交换的公开值）。
+    /// Agent 回 pw_ok 即认证通过，查看者以认证编号挂到设备上，之后与普通查看者一样转发。
+    /// id 为数字设备 ID；user 为显示给被控端的名字（查看端自报，仅供显示）。
+    pub async fn pw_run(&self, io: &mut impl PwIo, id: &str, user: &str, ip: &str) -> PwResult {
+        let (aid, mut rx) = match self.pw_begin(id, ip) {
+            Ok(x) => x,
+            Err(e) => {
+                io.send(serde_json::json!({"type": "error", "msg": e}).to_string()).await;
+                return PwResult::Ended;
+            }
+        };
+        let deadline = tokio::time::Instant::now() + PW_TIMEOUT;
+        let res = loop {
+            tokio::select! {
+                m = io.recv() => match m {
+                    Some(t) => if let Some(t) = pw_from_viewer(&t, aid) { self.pw_to_agent(id, t) },
+                    None => break PwResult::Ended,
+                },
+                m = rx.recv() => {
+                    let Some(t) = m else {
+                        io.send(serde_json::json!({"type": "error", "msg": "device offline"}).to_string()).await;
+                        break PwResult::Ended;
+                    };
+                    let kind = serde_json::from_str::<serde_json::Value>(&t).ok().and_then(|v| v["type"].as_str().map(str::to_string)).unwrap_or_default();
+                    // 先把 pw_ok 送到查看端，再挂上设备（之后的 session_info 等消息排在它后面）
+                    if !io.send(t).await {
+                        break PwResult::Ended;
+                    }
+                    match kind.as_str() {
+                        "pw_ok" => {
+                            break match self.attach_viewer_as(id, aid, user.to_string(), ip.to_string()) {
+                                Some(l) => PwResult::Ok(l),
+                                None => PwResult::Ended,
+                            };
+                        }
+                        "pw_fail" => break PwResult::Wrong,
+                        _ => {}
+                    }
+                }
+                _ = tokio::time::sleep_until(deadline) => {
+                    io.send(serde_json::json!({"type": "error", "msg": "认证超时"}).to_string()).await;
+                    break PwResult::Ended;
+                }
+            }
+        };
+        self.pw_end(id, aid);
+        res
+    }
+
+    /// 本节点浏览器（或客户端）经 /ws/pview 用访问密码连接本节点的设备。
+    pub async fn handle_pw_viewer(self: &Hub, sock: WebSocket, id: String, user: String, ip: String, on_wrong: impl FnOnce()) {
+        let (mut sink, mut stream) = sock.split();
+        let link = {
+            let mut io = WsIo { sink: &mut sink, stream: &mut stream };
+            match self.pw_run(&mut io, &id, &user, &ip).await {
+                PwResult::Ok(l) => l,
+                r => {
+                    if matches!(r, PwResult::Wrong) {
+                        on_wrong();
+                    }
+                    let _ = sink.close().await;
+                    return;
+                }
+            }
+        };
+        self.pump_viewer(sink, stream, &id, link).await;
+    }
+}
+
+struct WsIo<'a> {
+    sink: &'a mut futures_util::stream::SplitSink<WebSocket, Message>,
+    stream: &'a mut futures_util::stream::SplitStream<WebSocket>,
+}
+
+impl PwIo for WsIo<'_> {
+    async fn send(&mut self, t: String) -> bool {
+        self.sink.send(Message::Text(t.into())).await.is_ok()
+    }
+    async fn recv(&mut self) -> Option<String> {
+        loop {
+            match self.stream.next().await? {
+                Ok(Message::Text(t)) => return Some(t.to_string()),
+                Ok(Message::Close(_)) | Err(_) => return None,
+                _ => {}
+            }
+        }
     }
 }
 

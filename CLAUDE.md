@@ -36,6 +36,7 @@ agent/             Rust：一体化二进制 rdesk-agent（feature agent = 被�
                    domain.rs/domain_api.rs 域、turn.rs STUN/TURN、tls.rs HTTPS、web.rs 内嵌网页、http_tests.rs 接口测试、
                    cluster.rs 多服务器（节点互联、在线表同步、跨节点转发查看会话，见 docs/cluster.md）、certs.rs 设备证书签发与吊销
   src/cert.rs      设备证书（Ed25519 签发/校验/挑战签名，客户端与服务端共用，见 docs/device-certs.md）
+  src/pwauth.rs    设备 ID + 访问密码：临时/永久密码、SPAKE2 认证（被控端 Responder、控制端 dial）、锁定（见 docs/id-password.md）
   src/lan.rs       局域网/虚拟内网发现：mDNS `_rdesk._tcp`（ZeroTier 也走它）+ `tailscale status --json` 探测 tailnet 节点，TCP 47801 证书互验握手，结果显示在本机状态页（见 docs/lan-discovery.md；--lan off 关闭）
   src/direct.rs    直连控制台：本机页面 /remote/ 复用管理后台网页，/api/* 与 /ws/view 由本机模拟，经 lan.rs 证书互验后的 WebSocket 直接控制附近设备
   src/webrtc.rs    str0m 会话、多网卡 host 候选、STUN srflx、OpenH264 编码线程
@@ -81,6 +82,8 @@ docs/rust-server/  服务端 Rust 化的计划、决策、进度
 - 剪贴板：查看端 → Agent `clipboard_set{text,paste}`（paste=true 写入后按一次粘贴键）；Agent → 查看端 `clipboard{text}`（有画面会话时每秒检查，变化才发，开始查看前的内容不发）
 - 被控策略 `--access auto|ask|deny`（默认 auto，2026-12-02 Micky 确认，仅通知不确认）：ask/deny 下控制类消息先被拦截，Agent 发 `access_pending` / `access_granted`；
   Agent → 服务端 `kick_viewers{msg}`（本机状态页“断开所有控制”、拒绝、禁止）→ 服务端向查看端发 `kicked{msg}` 后 1.5 秒断开
+- 设备 ID + 访问密码（见 docs/id-password.md）：`/ws/pview?id=&name=` 无需登录，Agent 带 `pw=1` 才支持；SPAKE2 在两端客户端之间校验，服务器只转发 `pw_*`；
+  临时密码默认开、会话结束换新，永久密码本机设置（pw.json 只存加盐派生值）；本机页 `POST /pw`、`POST /pw/ticket`，`/remote/?pid=&t=` 打开会话
 - 远端指针：各平台截屏不含指针，新版 Agent 在有画面会话时发 `cursor{x,y,v}`（当前显示器内归一化坐标，变化时发、每秒保活；v=false 不在本显示器），网页叠加绘制（cursor.rs）
 - 多显示器：Agent 在画面开始/切换后发 `displays{list:[{name,x,y,w,h,primary}],cur}`；查看端 `select_display{index}`（所有控制端共用一个选择）；测试用 `RDESK_TEST_DISPLAYS=1280x720+0+0,1280x720+1280+0`
 - 文件（files.rs，有无桌面都可用）：`fs_list{rid,path}`；上传 `file_put{fid,name,size,dir}` → `file_chunk{fid,off,data}`（Agent 回 `file_ack{fid,off}`，最多 4 块未确认）→ `file_end` → `file_done{path}`；

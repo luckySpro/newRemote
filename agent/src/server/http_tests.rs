@@ -1120,3 +1120,124 @@ async fn device_join_requests() {
         assert!(err.contains("找不到"), "{err}");
     }
 }
+
+// ---------- 设备 ID + 访问密码 ----------
+
+/// 模拟支持访问密码的新版 Agent：用 pwauth 应答认证，其余消息交给返回的通道。返回数字 ID、密码设置与收到的消息。
+#[cfg(feature = "agent")]
+async fn pw_agent(addr: SocketAddr, token: &str, host: &str) -> (String, Arc<crate::pwauth::Pw>, tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>) {
+    use futures_util::{SinkExt, StreamExt};
+    let url = format!("ws://{addr}/ws/agent?token={token}&id={host}&name={host}&os=linux&desktop=0&shell=1&uid=u-{host}-0000000000&pw=1");
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let hello: serde_json::Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    let id = hello["device_id"].as_str().unwrap().to_string();
+    let pw = Arc::new(crate::pwauth::Pw::load(None));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let p = pw.clone();
+    tokio::spawn(async move {
+        let mut r = crate::pwauth::Responder::default();
+        while let Some(Ok(m)) = ws.next().await {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(m.to_text().unwrap_or("")) else { continue };
+            if v["type"].as_str().unwrap_or("").starts_with("pw_") {
+                if let (Some(reply), _) = r.handle(&p, &v) {
+                    ws.send(tokio_tungstenite::tungstenite::Message::Text(reply.to_string())).await.unwrap();
+                }
+                continue;
+            }
+            if v["type"] == "echo_me" {
+                ws.send(tokio_tungstenite::tungstenite::Message::Text(r#"{"type":"echo"}"#.into())).await.unwrap();
+            }
+            let _ = tx.send(v);
+        }
+    });
+    (id, pw, rx)
+}
+
+#[cfg(feature = "agent")]
+async fn next_of(rx: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>, ty: &str) -> serde_json::Value {
+    loop {
+        let v = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("等待 Agent 消息超时").unwrap();
+        if v["type"] == ty {
+            return v;
+        }
+    }
+}
+
+#[cfg(feature = "agent")]
+#[tokio::test(flavor = "multi_thread")]
+async fn password_view() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message as M;
+    let e = env(true).await;
+    let a = e.addr;
+    let srv = format!("ws://{a}");
+    // 两个不同的域：beta 的设备用 acme 设备的 ID + 密码连接（不需要后台账号）
+    let mut owner = Client::default();
+    assert_eq!(owner.post(a, "/api/register", serde_json::json!({"domain": "acme", "username": "boss", "password": "password1"})).await.0, 200);
+    let (_, d) = owner.get(a, "/api/domain").await;
+    let tok = d["enroll_token"].as_str().unwrap().to_string();
+    let (id, pw, mut rx) = pw_agent(a, &tok, "target").await;
+
+    // 永久密码
+    pw.set_perm(Some("long-term-pass")).unwrap();
+    let crate::pwauth::Dialed { mut ws, kind, ice } = crate::pwauth::dial(&srv, &id, "long-term-pass", "laptop").await.unwrap();
+    assert!(ice.is_array(), "{ice}");
+    assert_eq!(kind, crate::pwauth::Kind::Perm);
+    let first: serde_json::Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(first["type"], "session_info", "{first}");
+    let join = next_of(&mut rx, "viewer_join").await;
+    assert_eq!(join["user"], "laptop（访问密码）");
+    // 认证后与普通查看会话相同：双向转发
+    ws.send(M::Text(r#"{"type":"echo_me"}"#.into())).await.unwrap();
+    next_of(&mut rx, "echo_me").await;
+    let echo = ws.next().await.unwrap().unwrap();
+    assert_eq!(echo.to_text().unwrap(), r#"{"type":"echo"}"#);
+    // 后台的活动会话里能看到
+    let (_, sess) = owner.get(a, "/api/sessions").await;
+    assert_eq!(sess[0]["user"], "laptop（访问密码）", "{sess}");
+    drop(ws);
+    next_of(&mut rx, "viewer_leave").await;
+
+    // 临时密码（不分大小写）
+    let t = pw.temp().to_lowercase();
+    let d = crate::pwauth::dial(&srv, &id, &t, "").await.unwrap();
+    assert_eq!(d.kind, crate::pwauth::Kind::Temp);
+    assert_eq!(next_of(&mut rx, "viewer_join").await["user"], "访客（访问密码）");
+
+    // 错误密码、不存在的 ID
+    assert_eq!(crate::pwauth::dial(&srv, &id, "wrong-pass", "x").await.err().unwrap(), "ID 或密码错误");
+    assert!(crate::pwauth::dial(&srv, "999999999", "x", "x").await.err().unwrap().contains("不在线"));
+
+    // 旧版 Agent（不带 pw=1）：提示升级，不给它发 pw_* 消息
+    let (old_id, mut old) = dial_agent_uid(a, &tok, "old", "u-old-00000000000000", "").await;
+    assert!(crate::pwauth::dial(&srv, &old_id, "x", "x").await.err().unwrap().contains("版本较旧"));
+    let quiet = tokio::time::timeout(std::time::Duration::from_millis(200), old.next()).await;
+    assert!(quiet.is_err(), "旧版 Agent 不应收到消息：{quiet:?}");
+
+    // 服务器按来源 IP 限速：失败过多 → 429
+    for _ in 0..12 {
+        let _ = crate::pwauth::dial(&srv, "999999999", "x", "x").await;
+    }
+    assert!(crate::pwauth::dial(&srv, &id, &pw.temp(), "x").await.err().unwrap().contains("次数过多"));
+}
+
+#[cfg(feature = "agent")]
+#[tokio::test(flavor = "multi_thread")]
+async fn password_view_cross_node() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message as M;
+    let a = env_node("node-a", &[]).await;
+    let b = env_node("node-b", &[a.addr]).await;
+    let (id, pw, mut rx) = pw_agent(b.addr, "global-token", "far").await;
+    wait_for("A 知道 B 上的设备", || a.app.cluster.as_ref().unwrap().find(&id).is_some_and(|(_, d)| d.pw)).await;
+    // 查看端连 A，设备在 B：认证与会话都经节点间连接转发
+    let crate::pwauth::Dialed { mut ws, kind, .. } = crate::pwauth::dial(&format!("ws://{}", a.addr), &id, &pw.temp(), "laptop").await.unwrap();
+    assert_eq!(kind, crate::pwauth::Kind::Temp);
+    let first = ws.next().await.unwrap().unwrap();
+    assert!(first.to_text().unwrap().contains("session_info"), "{first}");
+    next_of(&mut rx, "viewer_join").await;
+    ws.send(M::Text(r#"{"type":"echo_me"}"#.into())).await.unwrap();
+    next_of(&mut rx, "echo_me").await;
+    assert_eq!(ws.next().await.unwrap().unwrap().to_text().unwrap(), r#"{"type":"echo"}"#);
+    assert_eq!(crate::pwauth::dial(&format!("ws://{}", a.addr), &id, "nope-nope", "x").await.err().unwrap(), "ID 或密码错误");
+}

@@ -211,6 +211,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/join/{code}", get(join_page))
         // 设备加入申请：没有加入码时客户端提交申请，等管理员在后台批准
         .route("/ws/apply", get(ws_apply))
+        // 设备 ID + 访问密码：不需要登录，密码由双方客户端用 SPAKE2 校验，服务端只转发（按来源 IP 限速）
+        .route("/ws/pview", get(ws_pview))
         .route(
             "/api/login",
             post(auth::handle_login).fallback(method_not_allowed),
@@ -524,6 +526,11 @@ async fn api_server(
 
 /// 浏览器的 ICE 服务器配置：每次签发 1 小时有效的临时 TURN 凭证。
 async fn api_ice(State(app): Shared, headers: HeaderMap) -> impl IntoResponse {
+    Json(serde_json::json!({ "iceServers": ice_servers(&app, &headers) }))
+}
+
+/// 本服务器的 STUN/TURN（TURN 为一小时有效的临时凭证）。
+fn ice_servers(app: &App, headers: &HeaderMap) -> serde_json::Value {
     let mut servers = vec![];
     if let Some(t) = &app.turn {
         let host = if app.cfg.public_host.is_empty() {
@@ -544,7 +551,7 @@ async fn api_ice(State(app): Shared, headers: HeaderMap) -> impl IntoResponse {
         servers.push(serde_json::json!({"urls": [format!("stun:{hp}")]}));
         servers.push(serde_json::json!({"urls": [format!("turn:{hp}?transport=udp")], "username": user, "credential": pass}));
     }
-    Json(serde_json::json!({ "iceServers": servers }))
+    serde_json::Value::Array(servers)
 }
 
 /// Agent 令牌：全局令牌 → 不属于任何域；域设备注册令牌 → 归入该域。
@@ -758,6 +765,63 @@ main{{background:#fff;border-radius:12px;padding:28px 32px;max-width:440px;margi
         }
     );
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], body).into_response()
+}
+
+/// 设备 ID + 访问密码连接（/ws/pview?id=&name=）：跨域、跨令牌也能连，不需要后台账号。
+/// 认证在查看端客户端与被控端 Agent 之间进行（SPAKE2），服务端只转发；同一来源 IP 失败过多 → 429。
+/// 设备不在本节点、在其他节点在线时，经节点间连接转发（对端节点须支持密码连接）。
+async fn ws_pview(
+    State(app): Shared,
+    Query(q): Query<HashMap<String, String>>,
+    peer: Option<Extension<ConnectInfo<tls::Peer>>>,
+    headers: HeaderMap,
+    ws: Upgrade,
+) -> Response {
+    let ip = client_ip(peer, &headers);
+    let key = format!("pw:{ip}");
+    if app.auth.too_many(&key) {
+        return (StatusCode::TOO_MANY_REQUESTS, "too many attempts").into_response();
+    }
+    let ws = match ws {
+        Ok(ws) => ws,
+        Err(e) => return e.into_response(),
+    };
+    let id = hub::normalize_id(q.get("id").map(String::as_str).unwrap_or(""));
+    let name: String = q
+        .get("name")
+        .map(String::as_str)
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(40)
+        .collect();
+    let user = format!("{}（访问密码）", if name.trim().is_empty() { "访客" } else { name.trim() });
+    if !hub::is_device_id(&id) {
+        return (StatusCode::BAD_REQUEST, "bad device id").into_response();
+    }
+    use axum::extract::ws::Message;
+    // 先告诉查看端本服务器的 STUN/TURN（客户端没有后台账号，取不到 /api/ice），用于之后的 WebRTC
+    let ice = Message::Text(serde_json::json!({"type": "ice", "iceServers": ice_servers(&app, &headers)}).to_string().into());
+    if !app.hub.is_online(&id) {
+        if let Some((link, _)) = app.cluster.as_ref().and_then(|c| c.find(&id)).filter(|(_, d)| d.pw) {
+            if let Some(c) = app.cluster.clone().filter(|c| c.link_pw(link)) {
+                return ws.on_upgrade(move |mut sock| async move {
+                    if sock.send(ice).await.is_ok() {
+                        c.bridge_viewer_pw(sock, link, id, user, ip).await
+                    }
+                });
+            }
+        }
+        // 不存在或不在线的 ID 也计数，防止扫号
+        app.auth.fail(&key);
+    }
+    ws.on_upgrade(move |mut sock| async move {
+        if sock.send(ice).await.is_err() {
+            return;
+        }
+        let a = app.clone();
+        app.hub.handle_pw_viewer(sock, id, user, ip, move || a.auth.fail(&key)).await
+    })
 }
 
 async fn ws_view(
