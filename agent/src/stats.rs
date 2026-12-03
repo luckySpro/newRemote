@@ -182,6 +182,8 @@ pub struct Local {
     pub access: &'static str,
     /// 设备证书（指纹、域、到期时间）；旧版服务器不签发时为 None
     pub cert: Option<Value>,
+    /// 局域网发现（--lan off 时为 None）
+    pub lan: Option<std::sync::Arc<crate::lan::Lan>>,
     /// 服务端通知的控制端：vid → (用户, IP, 连接时间)
     pub viewers: Vec<(String, String, String, Instant)>,
     /// sid → 本端统计（agent_stats）
@@ -205,6 +207,7 @@ impl Local {
             "last_error": self.last_error,
             "access": self.access,
             "cert": self.cert,
+            "lan": self.lan.as_ref().map(|l| l.to_json()),
             // macOS 刚授权“辅助功能”时也立即显示可用（下一次控制操作时会真正初始化）
             "input_ok": crate::input::AVAILABLE.load(std::sync::atomic::Ordering::Relaxed)
                 || crate::perm::status().map(|(a, _)| a).unwrap_or(false),
