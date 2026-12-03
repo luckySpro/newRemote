@@ -150,13 +150,22 @@ fn on_load(v: Webview, p: PageLoadPayload<'_>) {
     }
 }
 
-/// 管理后台加载完成：同步色境；有待切换的子页面且已进入后台主页（不是登录页）时切过去
+/// 管理后台加载：记日志（排查用）；加载完成时同步色境，有待切换的子页面且已进入后台主页（不是登录页）时切过去。
+/// 兜底：仍显示服务器的“404 page not found”时（10 秒内最多一次）回到后台首页，首页加随机参数绕过缓存
 fn on_console_load(v: Webview, p: PageLoadPayload<'_>) {
-    if matches!(p.event(), PageLoadEvent::Finished) && p.url().path() == "/" {
-        let page = v.app_handle().state::<ConsolePage>().0.lock().unwrap().take();
-        if let Some(page) = page {
-            let _ = v.eval(show_page_js(&page));
+    log_console(&v, &format!("{:?} {}", p.event(), p.url()));
+    if matches!(p.event(), PageLoadEvent::Finished) {
+        if p.url().path() == "/" {
+            let page = v.app_handle().state::<ConsolePage>().0.lock().unwrap().take();
+            if let Some(page) = page {
+                let _ = v.eval(show_page_js(&page));
+            }
         }
+        let _ = v.eval(
+            "(function(){try{var t=(document.body&&document.body.innerText||'').trim();\
+             if(!/^404 page not found/.test(t))return;var k='rdesk404',n=Date.now(),l=+sessionStorage.getItem(k)||0;\
+             if(n-l<10000)return;sessionStorage.setItem(k,n);location.replace(location.origin+'/?r='+n+location.hash);}catch(e){}})()",
+        );
     }
     on_load(v, p)
 }
@@ -174,6 +183,19 @@ fn take_fragment(u: &mut Url) -> Option<String> {
     let f = u.fragment().filter(|f| !f.is_empty()).map(str::to_string);
     u.set_fragment(None);
     f
+}
+
+/// 追加一行到 App 日志目录下的 console.log（超过 256 KB 清空重写）
+fn log_console(v: &Webview, line: &str) {
+    let Ok(dir) = v.app_handle().path().app_log_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("console.log");
+    let big = std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false);
+    let f = std::fs::OpenOptions::new().create(true).write(true).append(!big).truncate(big).open(&path);
+    if let Ok(mut f) = f {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = writeln!(f, "{secs} {line}");
+    }
 }
 
 fn is_local(url: &Url) -> bool {
