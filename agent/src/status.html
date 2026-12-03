@@ -222,7 +222,15 @@ function render(d) {
     + row('编码器', `${i.hw_encode ? '硬编' : '软编'}（${esc(i.encoder)}）· ${esc(i.codec)} ${esc(i.profile)}`)
     + row('采集方式', esc(i.capture))
     + row('系统', `${esc(i.os_version)} · ${esc(i.arch)} · v${esc(i.version)}`);
-  $('#groups').innerHTML = sect('连接', conn) + sect('权限与能力', caps);
+  // 局域网发现：用设备证书互相验证过的本域设备
+  const lan = d.lan;
+  const lanRows = !lan ? row('局域网发现', na('已关闭（--lan off）'))
+    : !lan.ready ? row('局域网发现', na('等服务器签发设备证书后开始'))
+    : lan.peers.length ? lan.peers.map(p => row(esc(p.name || '—'), `<span class="mono">${esc(fmtId(p.id))}</span> · ${esc(p.addr)}${yes('已验证')}`,
+        `证书指纹 ${p.fp}${p.domain ? '，域 ' + p.domain : ''}`)).join('')
+    : row('局域网发现', lan.error ? `<span class="err">${esc(lan.error)}</span>` : na('同一局域网里暂未发现本域的其他设备'), `监听端口 ${lan.port}，mDNS 服务 _rdesk._tcp`);
+  $('#groups').innerHTML = sect('连接', conn) + sect('权限与能力', caps)
+    + (lan ? sect(`局域网内的本域设备${lan.peers?.length ? ' · ' + lan.peers.length : ''}`, lanRows) : '');
   // 正在进行的画面会话：连接质量
   $('#streams').innerHTML = d.streams.map(s => {
     const a = s.agent || {}, w = s.view || {};

@@ -3,7 +3,7 @@
 
 use crate::stats::{self, Local, StreamStats};
 use crate::notify::{self, Access};
-use crate::{capture, cert, clipboard, desktop, files, input, service, shell, status, webrtc};
+use crate::{capture, cert, clipboard, lan, desktop, files, input, service, shell, status, webrtc};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -28,6 +28,8 @@ struct Config {
     status_port: u16,
     os_version: String,
     access: Access,
+    /// 局域网发现（mDNS + 设备证书互验），默认开启；--lan off 或 RDESK_LAN=off 关闭
+    lan: bool,
 }
 
 fn parse_args(raw: &[String]) -> Config {
@@ -57,6 +59,7 @@ fn parse_args(raw: &[String]) -> Config {
         status_port: status::DEFAULT_PORT,
         os_version: String::new(),
         access: std::env::var("RDESK_ACCESS").ok().and_then(|v| Access::parse(&v)).unwrap_or(Access::Auto),
+        lan: !matches!(std::env::var("RDESK_LAN").as_deref(), Ok("off" | "0" | "false")),
     };
     while let Some(a) = args.next() {
         if a == "--background" {
@@ -84,6 +87,7 @@ fn parse_args(raw: &[String]) -> Config {
             "--fps" => c.fps = v.parse().unwrap_or(30).clamp(1, 60),
             "--bitrate" => c.bitrate_kbps = v.parse().unwrap_or(2500).clamp(200, 20000),
             "--quality" => c.quality = v.parse().unwrap_or(60).clamp(10, 95),
+            "--lan" => c.lan = !matches!(v.as_str(), "off" | "0" | "false"),
             "--status-port" => c.status_port = v.parse().unwrap_or(status::DEFAULT_PORT),
             "--access" => {
                 c.access = Access::parse(&v).unwrap_or_else(|| {
@@ -126,6 +130,13 @@ struct CertState {
 }
 
 impl CertState {
+    /// 局域网发现用的身份（证书无效或过期时为 None）。
+    fn identity(&self, key: &str, name: &str) -> Option<lan::Identity> {
+        let c = cert::verify(&self.cert, &self.trust, cert::now()).ok()?;
+        let key = cert::signing_key(key).filter(|k| cert::public_of(k) == c.pk)?;
+        Some(lan::Identity { key, cert: self.cert.clone(), trust: self.trust.clone(), revoked: self.revoked.clone(), name: name.to_string() })
+    }
+
     /// 本机状态页显示的证书信息。
     fn view(&self) -> Option<serde_json::Value> {
         let c = cert::claims(&self.cert)?;
@@ -573,6 +584,7 @@ async fn session(
                             Ok(c) if c.pk == dev.public() => {
                                 if dev.cert.is_none() { println!("已获得设备证书（指纹 {}）", cert::fingerprint(&c.pk)); }
                                 local.lock().unwrap().cert = st.view();
+                                if let Some((l, i)) = local.lock().unwrap().lan.clone().zip(st.identity(&dev.key, &cfg.name)) { l.set_identity(i); }
                                 dev.cert = Some(st);
                                 dev.save(state_path);
                             }
@@ -872,6 +884,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
         // 连上服务器前先显示上次分配的数字 ID
         id: id_hint(&dev, "", &candidates(&cfg.server, &dev)),
         cert: dev.cert.as_ref().and_then(CertState::view),
+        lan: cfg.lan.then(lan::Lan::new),
         host: cfg.id.clone(),
         name: cfg.name.clone(),
         desktop: cfg.desktop,
@@ -881,6 +894,13 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
     }));
     let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel();
     status::spawn(cfg.status_port, local.clone(), ctl_tx, desktop_mode, cfg.open);
+    // 局域网发现：用上次保存的设备证书先开始，连上服务器拿到新证书后更新
+    if let Some(l) = local.lock().unwrap().lan.clone() {
+        if let Some(i) = dev.cert.as_ref().and_then(|c| c.identity(&dev.key, &cfg.name)) {
+            l.set_identity(i);
+        }
+        lan::spawn(l);
+    }
     println!("被控策略：{}", match cfg.access { Access::Auto => "自动允许（有人连接时通知）", Access::Ask => "每次需本机确认", Access::Deny => "禁止远程控制" });
 
     let input_tx = spawn_input();
