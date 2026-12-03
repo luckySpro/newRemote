@@ -326,6 +326,8 @@
   .app #ovOs .bar-row:nth-child(2n) .fill { background: var(--data-2) !important; }
   .app .mini-row, .app .sec td { border-bottom-color: var(--line); }
   .app .sec code { background: var(--inset); border-color: var(--line); }
+  .jcode { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 10px 0 4px; }
+  .jcode b { font: 600 24px/1.2 Menlo, Consolas, monospace; letter-spacing: 3px; }
   .app .copy { color: var(--text-3); } .app .copy:hover { color: var(--accent); background: var(--accent-soft); }
   .app .tabs button.on { color: var(--accent); border-bottom-color: var(--accent); }
   .app a { color: var(--link); }
@@ -673,7 +675,7 @@ function route() {
   page = pg;
   for (const x of PAGES) $('#pg' + x[0].toUpperCase() + x.slice(1)).hidden = x !== pg;
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.dataset.page === pg));
-  if (pg === 'domain') openPanel(); else lastInvite = null;
+  if (pg === 'domain') openPanel(); else lastInvite = lastJoin = null;
   if (pg === 'clients') loadEnroll();
   if (pg === 'account') renderAccount();
   if (pg === 'cluster') loadCluster(true);
@@ -1624,7 +1626,7 @@ async function loadMe() {
 }
 const fmt = t => new Date(t).toLocaleString();
 const agentServer = () => (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
-let lastInvite = null;
+let lastInvite = null, lastJoin = null;
 
 async function openPanel() {
   const box = $('#panelBox');
@@ -1657,12 +1659,21 @@ function renderSystem(box, list) {
 function renderDomain(box, d) {
   const isAdmin = d.role === 'owner' || d.role === 'admin', isOwner = d.role === 'owner';
   const tok = d.enroll_token || '';
+  const jcLink = lastJoin ? `${location.origin}/join/${lastJoin.code}` : '';
   const joinLink = lastInvite ? `${location.origin}/login.html?join&domain=${encodeURIComponent(d.id)}&invite=${encodeURIComponent(lastInvite.code)}` : '';
   box.innerHTML = `<div class="page-head"><div><h1>${esc(d.name)}</h1><p>域标识 <b>${esc(d.id)}</b> · 我的角色：${ROLE[d.role]}</p></div></div>
   ${isAdmin ? `<div class="card sec"><h2>添加设备到本域</h2>
-    <div class="muted">在要管理的电脑上运行下面的命令（安装为开机自启服务），设备会自动出现在本域的设备列表中：</div>
+    <div class="muted">生成加入码发给对方：在 rdesk 客户端“开始使用”里输入加入码（或粘贴加入链接），这台电脑就会自动出现在本域的设备列表中。</div>
+    <div class="row"><select class="ipt" id="jcHours"><option value="24">1 天有效</option><option value="168" selected>7 天有效</option><option value="720">30 天有效</option></select>
+      <select class="ipt" id="jcUses"><option value="1">可用 1 次</option><option value="10">可用 10 次</option><option value="50" selected>可用 50 次</option><option value="1000">可用 1000 次</option></select>
+      <button class="btn pri" data-a="joincode">生成加入码</button></div>
+    ${lastJoin ? `<div class="jcode"><b>${esc(lastJoin.code)}</b><button class="btn sm pri" data-a="copyjc">${icon('copy')}复制加入码</button><button class="btn sm" data-a="copyjl">${icon('copy')}复制加入链接</button></div>
+      <div class="muted">只显示这一次，请现在复制。加入链接：<span style="font-family:Menlo,Consolas,monospace;word-break:break-all">${esc(jcLink)}</span></div>` : ''}
+    ${(d.join_codes || []).length ? `<div class="tbl-wrap"><table style="margin-top:12px"><tr><th>有效的加入码</th><th>剩余次数</th><th>过期时间</th><th>创建者</th><th></th></tr>
+      ${d.join_codes.map(i => `<tr><td class="muted">${fmt(i.created)} 生成</td><td>${i.remaining}</td><td class="muted">${fmt(i.expires)}</td><td>${esc(i.created_by)}</td><td style="text-align:right"><button class="btn sm" data-jrevoke="${esc(i.id)}">作废</button></td></tr>`).join('')}</table></div>` : ''}
+    <div class="muted" style="margin-top:14px">批量部署或无界面的电脑：运行下面的命令（安装为开机自启服务）：</div>
     <code>rdesk-agent install --server ${esc(agentServer())} --token ${esc(tok)}</code><div class="muted">还没有客户端？到 <a href="#clients">客户端</a> 页下载，或直接复制一键安装命令。</div>
-    <div class="row"><button class="btn sm pri" data-a="copycmd">${icon('copy')}复制命令</button><button class="btn sm" data-a="copytok">复制令牌</button><button class="btn sm danger" data-a="rotate">重新生成令牌</button><span class="muted">重新生成后旧令牌失效，已在线设备重连时需要新令牌</span></div></div>` : ''}
+    <div class="row"><button class="btn sm" data-a="copycmd">${icon('copy')}复制命令</button><button class="btn sm" data-a="copytok">复制令牌</button><button class="btn sm danger" data-a="rotate">重新生成令牌</button><span class="muted">重新生成后旧令牌失效，已在线设备重连时需要新令牌</span></div></div>` : ''}
   <div class="twocol">
   ${isAdmin ? `<div class="card sec"><h2>邀请成员</h2><div class="muted">生成邀请链接发给同事，对方打开后设置用户名和密码即可加入。</div>
     <div class="row"><select class="ipt" id="invRole"><option value="member">成员</option>${isOwner ? '<option value="admin">管理员</option>' : ''}</select>
@@ -1692,6 +1703,13 @@ ${esc(joinLink)}</code><button class="btn sm" data-a="copyinv">${icon('copy')}�
   on('[data-a=copycmd]', copy(cmd));
   on('[data-a=copytok]', copy(tok));
   on('[data-a=copyinv]', copy(joinLink));
+  on('[data-a=copyjc]', copy(lastJoin?.code || ''));
+  on('[data-a=copyjl]', copy(jcLink));
+  on('[data-a=joincode]', act(async () => {
+    lastJoin = await api('/api/domain/joincodes', { hours: +$('#jcHours').value, uses: +$('#jcUses').value });
+    openPanel();
+  }));
+  box.querySelectorAll('[data-jrevoke]').forEach(b => b.onclick = act(async () => { await api('/api/domain/joincodes/revoke', { id: b.dataset.jrevoke }); openPanel(); }));
   on('[data-a=rotate]', act(async () => { if (confirm('重新生成后旧令牌立即失效，确定？')) { await api('/api/domain/enroll/rotate', {}); openPanel(); } }));
   on('[data-a=invite]', act(async () => {
     lastInvite = await api('/api/domain/invites', { role: $('#invRole').value, hours: +$('#invHours').value, uses: +$('#invUses').value });

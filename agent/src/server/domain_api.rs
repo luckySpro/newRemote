@@ -45,7 +45,8 @@ fn store_err(e: DomainError) -> Response {
         Forbidden | OwnerImmortal => StatusCode::FORBIDDEN,
         NoDomain | NoUser => StatusCode::NOT_FOUND,
         DomainExists | UserExists => StatusCode::CONFLICT,
-        BadDomainId | BadUsername | WeakPassword | BadInvite | BadRole | BadLogin => {
+        BadDomainId | BadUsername | WeakPassword | BadInvite | BadRole | BadLogin | BadJoinCode
+        | TooManyCodes => {
             StatusCode::BAD_REQUEST
         }
         Io => StatusCode::INTERNAL_SERVER_ERROR,
@@ -108,6 +109,8 @@ pub fn admin_routes() -> Router<Arc<App>> {
         .route("/api/domain/members/remove", any(handle_remove))
         .route("/api/domain/members/role", any(handle_set_role))
         .route("/api/domain/enroll/rotate", any(handle_rotate))
+        .route("/api/domain/joincodes", any(handle_create_join_code))
+        .route("/api/domain/joincodes/revoke", any(handle_revoke_join_code))
         .route("/api/password", any(handle_password))
         .route("/api/account", any(handle_account))
         .route("/api/domains", any(handle_domains))
@@ -226,6 +229,7 @@ async fn handle_domain(State(app): Shared, Extension(id): Extension<Identity>) -
     let mut out = json!({"id": v.id, "name": v.name, "created": v.created, "members": v.members, "role": id.role});
     if is_admin {
         out["invites"] = json!(v.invites);
+        out["join_codes"] = json!(v.join_codes);
         if let Ok(tok) = app.auth.domains.enroll_token(&id.domain, &id.user) {
             out["enroll_token"] = json!(tok);
         }
@@ -261,6 +265,49 @@ async fn handle_create_invite(
         Ok((code, inv)) => Json(json!({"code": code, "id": inv.id, "role": inv.role, "expires": inv.expires, "remaining": inv.remaining})).into_response(),
         Err(e) => store_err(e),
     }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct JoinCodeReq {
+    hours: i64,
+    uses: i64,
+}
+
+/// 生成设备加入码：客户端输入它（或加入链接）即可归入本域
+async fn handle_create_join_code(
+    State(app): Shared,
+    Extension(id): Extension<Identity>,
+    method: Method,
+    body: Bytes,
+) -> Response {
+    if let Some(r) = not_system(&id) {
+        return r;
+    }
+    let req: JoinCodeReq = match decode_post(&method, &body) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    match app.auth.domains.create_join_code(&id.domain, &id.user, req.hours, req.uses) {
+        Ok((code, j)) => Json(json!({"code": code, "id": j.id, "expires": j.expires, "remaining": j.remaining})).into_response(),
+        Err(e) => store_err(e),
+    }
+}
+
+async fn handle_revoke_join_code(
+    State(app): Shared,
+    Extension(id): Extension<Identity>,
+    method: Method,
+    body: Bytes,
+) -> Response {
+    if let Some(r) = not_system(&id) {
+        return r;
+    }
+    let req: IdReq = match decode_post(&method, &body) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    result(app.auth.domains.revoke_join_code(&id.domain, &id.user, &req.id))
 }
 
 #[derive(Deserialize, Default)]
