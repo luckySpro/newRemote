@@ -158,6 +158,13 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
                     .unwrap_or(true);
                 // 自定义头会触发 CORS 预检，其它网站的页面无法伪造带这个头的请求
                 let trusted = req.lines().any(|l| l.eq_ignore_ascii_case("x-rdesk: 1"));
+                // 直连控制台（/remote/、/api/*、/ws/view）：附近本域设备不经服务器直接控制
+                if host_ok && crate::direct::wants(path) {
+                    let lan = local.lock().unwrap().lan.clone();
+                    let path = path.to_string();
+                    crate::direct::handle(s, &req, &path, lan, port).await;
+                    return;
+                }
                 let forbidden = || ("403 Forbidden", "text/plain; charset=utf-8", "forbidden".to_string());
                 let mut quit = false;
                 let (status, ctype, body) = if !host_ok {

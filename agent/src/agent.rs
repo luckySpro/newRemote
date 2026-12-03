@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
+#[derive(Clone)]
 struct Config {
     server: String,
     token: String,
@@ -131,10 +132,10 @@ struct CertState {
 
 impl CertState {
     /// 局域网发现用的身份（证书无效或过期时为 None）。
-    fn identity(&self, key: &str, name: &str) -> Option<lan::Identity> {
+    fn identity(&self, key: &str, name: &str, info: serde_json::Value) -> Option<lan::Identity> {
         let c = cert::verify(&self.cert, &self.trust, cert::now()).ok()?;
         let key = cert::signing_key(key).filter(|k| cert::public_of(k) == c.pk)?;
-        Some(lan::Identity { key, cert: self.cert.clone(), trust: self.trust.clone(), revoked: self.revoked.clone(), name: name.to_string() })
+        Some(lan::Identity { key, cert: self.cert.clone(), trust: self.trust.clone(), revoked: self.revoked.clone(), name: name.to_string(), info })
     }
 
     /// 本机状态页显示的证书信息。
@@ -191,6 +192,45 @@ impl DeviceState {
             eprintln!("保存设备身份 {} 失败：{e}（每次启动会被当作新设备）", path.display());
         }
     }
+}
+
+/// 局域网握手时告诉对方的本机信息（直连控制台据此显示设备与可用功能）。
+fn lan_info(cfg: &Config) -> serde_json::Value {
+    serde_json::json!({"os": std::env::consts::OS, "arch": std::env::consts::ARCH, "ver": env!("CARGO_PKG_VERSION"), "desktop": cfg.desktop, "shell": true})
+}
+
+/// 同域设备直连控制时用的被控策略：与经服务器时相同（2026-12-03 Micky 确认）；禁止远程的设备不接受直连。
+fn direct_access(a: Access) -> Option<Access> {
+    match a {
+        Access::Deny => None,
+        a => Some(a),
+    }
+}
+
+/// 处理同域设备发来的直连控制：每条连接开一个独立会话（与服务器会话并存）。
+fn spawn_direct(
+    mut rx: mpsc::UnboundedReceiver<lan::Direct>,
+    cfg: Arc<std::sync::Mutex<Config>>,
+    input_tx: std::sync::mpsc::Sender<input::InputEvent>,
+    clip: Clip,
+    local: Arc<std::sync::Mutex<Local>>,
+) {
+    tokio::spawn(async move {
+        while let Some(d) = rx.recv().await {
+            let mut c = cfg.lock().unwrap().clone();
+            let Some(access) = direct_access(c.access) else { continue };
+            c.access = access;
+            let (input_tx, clip, local) = (input_tx.clone(), clip.clone(), local.clone());
+            tokio::spawn(async move {
+                let label = d.name.clone();
+                println!("同域设备直连：{label}（{}，设备 ID {}）", d.addr, fmt_id(&d.id));
+                let (_ctl_tx, mut ctl_rx) = mpsc::unbounded_channel();
+                let mut dev = DeviceState::default();
+                let r = session(&c, &label, d.ws, &input_tx, &clip, &mut ctl_rx, &local, &mut dev, std::path::Path::new(""), Some(&label)).await;
+                println!("直连结束：{label}{}", r.err().map(|e| format!("（{e:#}）")).unwrap_or_default());
+            });
+        }
+    });
 }
 
 fn str_list(v: &serde_json::Value) -> Vec<String> {
@@ -434,14 +474,18 @@ async fn session(
     local: &Arc<std::sync::Mutex<Local>>,
     dev: &mut DeviceState,
     state_path: &std::path::Path,
+    // 同域设备直连时为对方的名字（已用设备证书验证）；None 为经服务器的正常会话
+    direct: Option<&str>,
 ) -> anyhow::Result<()> {
-    println!("已连接服务器 {srv}（机器 ID：{}）", cfg.id);
-    {
+    if direct.is_none() {
+        println!("已连接服务器 {srv}（机器 ID：{}）", cfg.id);
         let mut l = local.lock().unwrap();
         l.server = srv.to_string();
         l.connected_since = Some(Instant::now());
         l.last_error.clear();
     }
+    // 本会话登记的控制端（直连会话结束时只清掉自己的）
+    let mut my_viewers: Vec<String> = Vec::new();
     let (mut sink, mut stream) = ws.split();
 
     let (frame_tx, mut frame_rx) = mpsc::channel::<Vec<u8>>(2);
@@ -450,7 +494,7 @@ async fn session(
     let mut shells = shell::Shells::default();
     let mut files = files::Files::default();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
-    *clip.out.lock().unwrap() = Some(out_tx.clone());
+    let prev_clip = clip.out.lock().unwrap().replace(out_tx.clone());
     let mut ping = tokio::time::interval(Duration::from_secs(20));
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut last_tick = Instant::now();
@@ -462,7 +506,7 @@ async fn session(
     let (ask_tx, mut ask_rx) = mpsc::unbounded_channel::<(u64, Option<bool>)>();
     let kick = |msg: &str| Message::Text(serde_json::json!({"type": "kick_viewers", "msg": msg}).to_string());
 
-    let result = loop {
+    let result = 'main: loop {
         tokio::select! {
             msg = stream.next() => {
                 let msg = match msg {
@@ -474,6 +518,8 @@ async fn session(
                 let v: serde_json::Value = match serde_json::from_str(&txt) { Ok(v) => v, Err(_) => continue };
                 // 控制类消息（画面、键鼠、终端、剪贴板）先过被控策略
                 let t = v["type"].as_str().unwrap_or("");
+                // 直连会话里的身份类消息只认服务器发的，对方设备发来的忽略
+                if direct.is_some() && matches!(t, "hello" | "cert") { continue; }
                 if !approved && !matches!(t, "" | "hello" | "cert" | "stop" | "latency_probe" | "view_stats" | "viewer_join" | "viewer_leave") {
                     if cfg.access == Access::Deny {
                         if let Err(e) = sink.send(kick("该设备已禁止远程控制")).await { break Err(e.into()); }
@@ -542,17 +588,20 @@ async fn session(
                     // 服务端通知控制端进出（带用户名与 IP）
                     Some("viewer_join") => {
                         let g = |k: &str| v[k].as_str().unwrap_or("").chars().take(64).collect::<String>();
-                        let vid = v["vid"].to_string();
+                        // 直连：控制端名字用证书验证过的对方设备名，不信对方自报
+                        let (user, ip) = match direct { Some(d) => (d.to_string(), "直连".to_string()), None => (g("user"), g("ip")) };
+                        let vid = viewer_key(direct, &v["vid"]);
+                        my_viewers.push(vid.clone());
                         let mut l = local.lock().unwrap();
                         l.viewers.retain(|x| x.0 != vid);
-                        println!("控制端接入：{} {}", g("user"), g("ip"));
+                        println!("控制端接入：{user} {ip}");
                         if cfg.access == Access::Auto {
-                            notify::notify("rdesk 远程控制", &format!("{}（{}）已连接到这台电脑，可在本机状态页断开", g("user"), g("ip")));
+                            notify::notify("rdesk 远程控制", &format!("{user}（{ip}）已连接到这台电脑，可在本机状态页断开"));
                         }
-                        l.viewers.push((vid, g("user"), g("ip"), Instant::now()));
+                        l.viewers.push((vid, user, ip, Instant::now()));
                     }
                     Some("viewer_leave") => {
-                        let vid = v["vid"].to_string();
+                        let vid = viewer_key(direct, &v["vid"]);
                         let mut l = local.lock().unwrap();
                         let had = !l.viewers.is_empty();
                         l.viewers.retain(|x| x.0 != vid);
@@ -584,7 +633,7 @@ async fn session(
                             Ok(c) if c.pk == dev.public() => {
                                 if dev.cert.is_none() { println!("已获得设备证书（指纹 {}）", cert::fingerprint(&c.pk)); }
                                 local.lock().unwrap().cert = st.view();
-                                if let Some((l, i)) = local.lock().unwrap().lan.clone().zip(st.identity(&dev.key, &cfg.name)) { l.set_identity(i); }
+                                if let Some((l, i)) = local.lock().unwrap().lan.clone().zip(st.identity(&dev.key, &cfg.name, lan_info(cfg))) { l.set_identity(i); }
                                 dev.cert = Some(st);
                                 dev.save(state_path);
                             }
@@ -717,16 +766,39 @@ async fn session(
                     let snap = s.stats.take(dt);
                     snaps.push((s.sid.clone(), snap.clone()));
                     let msg = serde_json::json!({"type": "agent_stats", "sid": s.sid, "stats": snap, "info": info});
-                    if let Err(e) = sink.send(Message::Text(msg.to_string())).await { return finish(Err(e.into()), &mut streams, &mut shells, local); }
+                    if let Err(e) = sink.send(Message::Text(msg.to_string())).await { break 'main Err(e.into()); }
                 }
                 clip.h.watch.store(!streams.is_empty(), Ordering::Relaxed);
+                if direct.is_some() { continue; } // 本机状态页的画面统计只显示经服务器的会话
                 let mut l = local.lock().unwrap();
                 l.streams = snaps;
                 l.views.retain(|(_, _, t)| t.elapsed() < Duration::from_secs(30));
             }
         }
     };
+    if direct.is_some() {
+        // 直连会话结束：只清理自己的东西，把剪贴板通道还给服务器会话
+        stop_streams(&mut streams);
+        shells.close_all();
+        files.close_all();
+        let _ = input_tx.send(input::InputEvent::ReleaseAll);
+        local.lock().unwrap().viewers.retain(|x| !my_viewers.contains(&x.0));
+        let mut out = clip.out.lock().unwrap();
+        if out.as_ref().is_some_and(|o| o.same_channel(&out_tx)) {
+            *out = prev_clip;
+        }
+        return result;
+    }
+    let _ = prev_clip;
     finish(result, &mut streams, &mut shells, local)
+}
+
+/// 本机状态页里控制端的键：直连会话加前缀，避免与服务器分配的编号撞上。
+fn viewer_key(direct: Option<&str>, vid: &serde_json::Value) -> String {
+    match direct {
+        Some(_) => format!("d:{vid}"),
+        None => vid.to_string(),
+    }
 }
 
 /// 让键鼠坐标对准当前显示器，并返回发给控制端的显示器列表（多于一块时网页显示切换按钮）
@@ -746,6 +818,7 @@ fn stop_streams(streams: &mut Vec<Stream>) {
 }
 
 /// 剪贴板线程句柄，以及它向当前会话发消息的通道（每次重连更新）
+#[derive(Clone)]
 struct Clip {
     h: clipboard::Handle,
     out: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<String>>>>,
@@ -896,7 +969,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
     status::spawn(cfg.status_port, local.clone(), ctl_tx, desktop_mode, cfg.open);
     // 局域网发现：用上次保存的设备证书先开始，连上服务器拿到新证书后更新
     if let Some(l) = local.lock().unwrap().lan.clone() {
-        if let Some(i) = dev.cert.as_ref().and_then(|c| c.identity(&dev.key, &cfg.name)) {
+        if let Some(i) = dev.cert.as_ref().and_then(|c| c.identity(&dev.key, &cfg.name, lan_info(&cfg))) {
             l.set_identity(i);
         }
         lan::spawn(l);
@@ -906,6 +979,13 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
     let input_tx = spawn_input();
     let clip_out = Arc::new(std::sync::Mutex::new(None));
     let clip = Clip { h: clipboard::spawn(clip_out.clone(), input_tx.clone()), out: clip_out };
+    // 同域设备直连控制：被控策略可能在桌面版里改，所以每次连服务器前同步一次
+    let direct_cfg = Arc::new(std::sync::Mutex::new(cfg.clone()));
+    let direct_tx = local.lock().unwrap().lan.clone().map(|l| {
+        let (tx, rx) = mpsc::unbounded_channel();
+        spawn_direct(rx, direct_cfg.clone(), input_tx.clone(), clip.clone(), local.clone());
+        (l, tx)
+    });
     let mut backoff = 1u64;
     let host_name = cfg.name.clone();
     loop {
@@ -938,6 +1018,10 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
                 continue;
             }
         }
+        *direct_cfg.lock().unwrap() = cfg.clone();
+        if let Some((l, tx)) = &direct_tx {
+            l.set_direct(direct_access(cfg.access).map(|_| tx.clone()));
+        }
         // 依次尝试各台服务器（多台时最快的在前），连上一台就用它；断开后重新选
         let cands = order_by_latency(candidates(&cfg.server, &dev)).await;
         let mut conn = None;
@@ -955,7 +1039,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
             }
         }
         match conn {
-            Some((srv, ws)) => match session(&cfg, &srv, ws, &input_tx, &clip, &mut ctl_rx, &local, &mut dev, &state_path).await {
+            Some((srv, ws)) => match session(&cfg, &srv, ws, &input_tx, &clip, &mut ctl_rx, &local, &mut dev, &state_path, None).await {
                 Ok(()) => { eprintln!("连接关闭"); backoff = 1; }
                 Err(e) => eprintln!("连接错误：{e:#}"),
             },

@@ -22,6 +22,14 @@ fn mime(path: &str) -> &'static str {
     }
 }
 
+/// 取一个内嵌网页文件（客户端本机页面的直连控制台也用它）。
+pub fn file(rel: &str) -> Option<(&'static [u8], &'static str)> {
+    if rel.split('/').any(|seg| seg == "..") {
+        return None;
+    }
+    WEB.get_file(rel).map(|f| (f.contents(), mime(rel)))
+}
+
 pub async fn serve(uri: Uri) -> Response {
     let path = uri.path();
     // 与 Go http.FileServer 一致：/index.html 重定向到 /

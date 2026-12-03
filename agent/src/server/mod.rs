@@ -14,7 +14,7 @@ mod tls;
 mod ts;
 mod turn;
 mod util;
-mod web;
+pub(crate) mod web;
 
 use axum::{
     extract::{ConnectInfo, Query, State, WebSocketUpgrade},
