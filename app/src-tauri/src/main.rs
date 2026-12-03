@@ -145,6 +145,33 @@ fn on_load(v: Webview, p: PageLoadPayload<'_>) {
     }
 }
 
+/// 远程管理页面加载：记日志（排查用），并在显示服务器的“404 page not found”时自动回到后台首页。
+/// 现象：Mac 上浏览器正常、App 里点“设备”却是 404，疑为 WebView 缓存了旧的跳转；首页加随机参数绕过缓存。
+fn on_console_load(v: Webview, p: PageLoadPayload<'_>) {
+    log_console(&v, &format!("{:?} {}", p.event(), p.url()));
+    if matches!(p.event(), PageLoadEvent::Finished) {
+        let _ = v.eval(
+            "(function(){try{var t=(document.body&&document.body.innerText||'').trim();\
+             if(!/^404 page not found/.test(t))return;var k='rdesk404',n=Date.now(),l=+sessionStorage.getItem(k)||0;\
+             if(n-l<10000)return;sessionStorage.setItem(k,n);location.replace(location.origin+'/?r='+n+location.hash);}catch(e){}})()",
+        );
+    }
+    on_load(v, p);
+}
+
+/// 追加一行到 App 日志目录下的 console.log（超过 256 KB 清空重写）
+fn log_console(v: &Webview, line: &str) {
+    let Ok(dir) = v.app_handle().path().app_log_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("console.log");
+    let big = std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false);
+    let f = std::fs::OpenOptions::new().create(true).write(true).append(!big).truncate(big).open(&path);
+    if let Ok(mut f) = f {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = writeln!(f, "{secs} {line}");
+    }
+}
+
 fn is_local(url: &Url) -> bool {
     url.scheme() == "tauri"
         || url.host_str() == Some("tauri.localhost")
@@ -261,7 +288,7 @@ fn add_console(app: &AppHandle, url: Url) -> tauri::Result<()> {
     let size = w.inner_size()?.to_logical::<f64>(w.scale_factor()?);
     let b = WebviewBuilder::new("console", WebviewUrl::External(url))
         .user_agent(&user_agent())
-        .on_page_load(on_load)
+        .on_page_load(on_console_load)
         .on_download(|_, ev| {
             if let DownloadEvent::Requested { destination, .. } = ev {
                 if let (Some(dir), Some(name)) = (downloads_dir(), destination.file_name().map(|n| n.to_owned())) {
