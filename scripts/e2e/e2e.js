@@ -129,6 +129,26 @@ const check = (name, ok, extra = '') => { results.push(`${ok ? 'PASS' : 'FAIL'} 
     await page.waitForFunction(() => document.querySelector('.xterm-rows').textContent.includes('rdesk-42'), null, { timeout: 8000 });
     check('远程终端', true);
   } catch (e) { check('远程终端', false); }
+  // Shift+字母：模拟 Safari/WKWebView 的事件顺序（Shift 按下未松开、不发 keypress、只发 input），
+  // xterm 自身会丢掉这个字符（xterm.js #5374），网页要补发；Chromium 正常输入也不能重复
+  await page.keyboard.type('echo case-');
+  await page.evaluate(() => {
+    const ta = document.querySelector('.xterm-helper-textarea');
+    const key = (type, k, code, kc) => { const e = new KeyboardEvent(type, { key: k, code, shiftKey: true, bubbles: true, cancelable: true }); Object.defineProperty(e, 'keyCode', { get: () => kc }); ta.dispatchEvent(e); };
+    const input = d => ta.dispatchEvent(new InputEvent('input', { data: d, inputType: 'insertText', bubbles: true, composed: true }));
+    key('keydown', 'Shift', 'ShiftLeft', 16);
+    input('Q');                                   // input 先于字母的 keydown 到达
+    key('keydown', 'Q', 'KeyQ', 81); key('keyup', 'Q', 'KeyQ', 81);
+    key('keydown', 'W', 'KeyW', 87); input('W');  // 有 keydown、无 keypress
+    key('keyup', 'W', 'KeyW', 87); key('keyup', 'Shift', 'ShiftLeft', 16);
+  });
+  await page.keyboard.type('Ok-');
+  await page.keyboard.press('Shift+KeyZ');
+  await page.keyboard.type('\n');
+  try {
+    await page.waitForFunction(() => /case-QWOk-Z\s*\n?.*case-QWOk-Z/s.test(document.querySelector('.xterm-rows').innerText), null, { timeout: 8000 });
+    check('终端 Shift 大写（Safari 事件顺序）', true);
+  } catch (e) { check('终端 Shift 大写（Safari 事件顺序）', false, (await page.innerText('.xterm-rows')).split('\n').filter(l => l.includes('case-')).join(' | ')); }
   // 文件传输（终端会话里也可用）：浏览远端目录 → 上传 600KB 文件（多块 + 流控）→ 下载回来比对
   if (rust && process.env.E2E_TMP) {
     const fs = require('fs'), dir = process.env.E2E_TMP + '/files';
