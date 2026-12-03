@@ -32,9 +32,9 @@ struct Config {
     lan: bool,
 }
 
-fn parse_args(raw: &[String]) -> Config {
-    let mut args = raw.iter().cloned();
-    let host = std::env::var("COMPUTERNAME")
+/// 本机机器名（默认设备 ID 与名称）
+pub fn host_name() -> String {
+    std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .ok()
         .or_else(|| {
@@ -42,7 +42,12 @@ fn parse_args(raw: &[String]) -> Config {
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|s| !s.is_empty())
         })
-        .unwrap_or_else(|| "agent".into());
+        .unwrap_or_else(|| "agent".into())
+}
+
+fn parse_args(raw: &[String]) -> Config {
+    let mut args = raw.iter().cloned();
+    let host = host_name();
     let mut c = Config {
         server: std::env::var("RDESK_SERVER").unwrap_or_else(|_| "ws://127.0.0.1:8080".into()),
         token: std::env::var("RDESK_AGENT_TOKEN").unwrap_or_default(),
@@ -302,7 +307,7 @@ fn resolve_stun(server: &str, port: u16) -> Option<std::net::SocketAddr> {
     addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied()
 }
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),

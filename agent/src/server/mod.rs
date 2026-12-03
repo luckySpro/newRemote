@@ -209,6 +209,8 @@ pub fn router(app: Arc<App>) -> Router {
         // 设备加入码：客户端用它换取域设备注册令牌；/join/<码> 是发给用户的加入链接
         .route("/ws/join", get(ws_join))
         .route("/join/{code}", get(join_page))
+        // 设备加入申请：没有加入码时客户端提交申请，等管理员在后台批准
+        .route("/ws/apply", get(ws_apply))
         .route(
             "/api/login",
             post(auth::handle_login).fallback(method_not_allowed),
@@ -645,6 +647,92 @@ async fn ws_join(
         let v = serde_json::json!({"type": "joined", "domain": joined.domain, "name": joined.name, "token": joined.token});
         let _ = sock.send(Message::Text(v.to_string().into())).await;
         let _ = sock.send(Message::Close(None)).await;
+    })
+}
+
+/// 设备加入申请（WebSocket，连接保持到有结果或 10 分钟，客户端断开后凭 rid+secret 重连续等）：
+///   新申请：/ws/apply?domain=&name=&host=&os=  → 先发 pending{rid,secret}
+///   续等：  /ws/apply?domain=&rid=&secret=      → pending 时不发消息，继续等
+/// 批准 → joined{domain,name,token}；拒绝/过期/不存在 → rejected；域不存在 → 404（升级前），同一 IP 新申请过多 → 429。
+async fn ws_apply(
+    State(app): Shared,
+    Query(q): Query<HashMap<String, String>>,
+    peer: Option<Extension<ConnectInfo<tls::Peer>>>,
+    headers: HeaderMap,
+    ws: Upgrade,
+) -> Response {
+    use axum::extract::ws::Message;
+    let ip = client_ip(peer, &headers);
+    let ws = match ws {
+        Ok(ws) => ws,
+        Err(e) => return e.into_response(),
+    };
+    let arg = |k: &str| q.get(k).cloned().unwrap_or_default();
+    let domain = domain::normalize_domain_id(&arg("domain"));
+    let (rid, secret, fresh) = if q.contains_key("rid") {
+        (arg("rid"), arg("secret"), false)
+    } else {
+        let key = format!("apply:{ip}");
+        if app.auth.too_many(&key) {
+            return (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
+        }
+        app.auth.fail(&key); // 新申请都计数：同一 IP 10 分钟内有上限
+        let store = app.auth.domains.clone();
+        let (d, n, h, o, i) = (domain.clone(), arg("name"), arg("host"), arg("os"), ip.clone());
+        match tokio::task::spawn_blocking(move || store.create_request(&d, &n, &h, &o, &i)).await {
+            Ok(Ok((rid, secret))) => {
+                println!("收到设备加入申请：域 {domain}，设备 {}（来自 {ip}）", arg("host"));
+                (rid, secret, true)
+            }
+            Ok(Err(domain::DomainError::NoDomain)) => return (StatusCode::NOT_FOUND, "no such domain").into_response(),
+            Ok(Err(domain::DomainError::TooManyRequests)) => {
+                return (StatusCode::TOO_MANY_REQUESTS, "too many pending requests").into_response()
+            }
+            _ => return (StatusCode::INTERNAL_SERVER_ERROR, "error").into_response(),
+        }
+    };
+    ws.on_upgrade(move |mut sock| async move {
+        if fresh {
+            let v = serde_json::json!({"type": "pending", "rid": rid, "secret": secret});
+            if sock.send(Message::Text(v.to_string().into())).await.is_err() {
+                return;
+            }
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
+        let mut n = 0u32;
+        loop {
+            let (store, d, r, s) = (app.auth.domains.clone(), domain.clone(), rid.clone(), secret.clone());
+            let st = tokio::task::spawn_blocking(move || store.request_state(&d, &r, &s)).await;
+            let out = match st {
+                Ok(domain::RequestState::Pending) => None,
+                Ok(domain::RequestState::Approved(j)) => {
+                    println!("设备加入申请已批准，令牌已发给客户端：域 {}", j.domain);
+                    Some(serde_json::json!({"type": "joined", "domain": j.domain, "name": j.name, "token": j.token}))
+                }
+                _ => Some(serde_json::json!({"type": "rejected"})),
+            };
+            if let Some(v) = out {
+                let _ = sock.send(Message::Text(v.to_string().into())).await;
+                let _ = sock.send(Message::Close(None)).await;
+                return;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                let _ = sock.send(Message::Close(None)).await;
+                return;
+            }
+            n += 1;
+            if n % 15 == 0 && sock.send(Message::Ping(Vec::new().into())).await.is_err() {
+                return;
+            }
+            // 等 2 秒；期间客户端断开就结束
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+                m = sock.recv() => match m {
+                    None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
+                    _ => {}
+                },
+            }
+        }
     })
 }
 

@@ -45,6 +45,8 @@ pub enum DomainError {
     OwnerImmortal,
     BadJoinCode,
     TooManyCodes,
+    TooManyRequests,
+    NoRequest,
     Io,
 }
 
@@ -66,6 +68,8 @@ impl std::fmt::Display for DomainError {
             OwnerImmortal => "不能移除域所有者或修改其角色",
             BadJoinCode => "加入码无效或已过期",
             TooManyCodes => "有效的加入码最多 50 个，请先作废不用的",
+            TooManyRequests => "这个团队待处理的加入申请太多，请联系管理员",
+            NoRequest => "申请不存在或已处理",
             Io => "服务器内部错误",
         })
     }
@@ -113,6 +117,51 @@ pub struct Domain {
     /// 设备加入码（客户端输入短码即可归入本域）；没有时不写入文件，与旧版数据文件完全一致
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub join_codes: Vec<JoinCode>,
+    /// 设备加入申请（客户端没有加入码时提交，管理员在后台批准或拒绝）；没有时不写入文件
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub join_requests: Vec<JoinRequest>,
+}
+
+pub const REQ_PENDING: &str = "pending";
+pub const REQ_APPROVED: &str = "approved";
+pub const REQ_REJECTED: &str = "rejected";
+/// 申请 7 天内未处理（或批准/拒绝后客户端未来取结果）自动作废
+const REQUEST_HOURS: i128 = 7 * 24;
+/// 每个域同时待处理的申请上限（防刷）
+const MAX_PENDING_REQUESTS: usize = 100;
+
+/// 设备加入申请：客户端凭 id + 密钥（只存 SHA-256）来取结果；批准后取到的是域设备注册令牌
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct JoinRequest {
+    pub id: String,
+    pub secret_hash: String,
+    pub name: String,
+    pub host: String,
+    pub os: String,
+    pub ip: String,
+    pub created: Ts,
+    pub expires: Ts,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub decided_by: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct JoinRequestView {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub os: String,
+    pub ip: String,
+    pub created: Ts,
+}
+
+/// 客户端查询申请的结果
+#[derive(Debug, Clone, PartialEq)]
+pub enum RequestState {
+    Pending,
+    Approved(Joined),
+    Rejected,
 }
 
 /// 设备加入码：只保存 SHA-256 摘要；兑换时服务器把它换成本域的设备注册令牌
@@ -295,6 +344,8 @@ pub struct DomainView {
     pub invites: Vec<InviteView>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub join_codes: Vec<JoinCodeView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub join_requests: Vec<JoinRequestView>,
     #[serde(rename = "member_count")]
     pub count: usize,
 }
@@ -377,6 +428,7 @@ impl DomainStore {
             users: BTreeMap::from([(owner.to_string(), user)]),
             invites: vec![],
             join_codes: vec![],
+            join_requests: vec![],
         };
         ds.insert(id.clone(), d.clone());
         if let Err(e) = self.save(&ds) {
@@ -563,6 +615,83 @@ impl DomainStore {
         Ok(out)
     }
 
+    /// 客户端提交加入申请，返回（申请 ID，密钥）；密钥明文只给客户端这一次。
+    pub fn create_request(&self, domain: &str, name: &str, host: &str, os: &str, ip: &str) -> Result<(String, String)> {
+        let domain = normalize_domain_id(domain);
+        let now = self.now();
+        let secret = rand_token(24);
+        let clean = |s: &str, n: usize| s.chars().filter(|c| !c.is_control()).take(n).collect::<String>().trim().to_string();
+        let r = JoinRequest {
+            id: rand_token(9),
+            secret_hash: sha256_hex(&secret),
+            name: clean(name, 64),
+            host: clean(host, 64),
+            os: clean(os, 32),
+            ip: clean(ip, 64),
+            created: now,
+            expires: now.add(REQUEST_HOURS * HOUR),
+            status: REQ_PENDING.into(),
+            decided_by: String::new(),
+        };
+        let id = r.id.clone();
+        let mut ds = self.domains.lock().unwrap();
+        let d = ds.get_mut(&domain).ok_or(DomainError::NoDomain)?;
+        d.join_requests.retain(|r| now < r.expires);
+        if d.join_requests.iter().filter(|r| r.status == REQ_PENDING).count() >= MAX_PENDING_REQUESTS {
+            return Err(DomainError::TooManyRequests);
+        }
+        d.join_requests.push(r);
+        if let Err(e) = self.save(&ds) {
+            if let Some(d) = ds.get_mut(&domain) {
+                d.join_requests.pop();
+            }
+            return Err(e);
+        }
+        Ok((id, secret))
+    }
+
+    /// 客户端查询申请结果。已批准/已拒绝的结果取走后删除记录；申请不存在（过期、被删）按拒绝处理。
+    pub fn request_state(&self, domain: &str, id: &str, secret: &str) -> RequestState {
+        let domain = normalize_domain_id(domain);
+        let h = sha256_hex(secret);
+        let now = self.now();
+        let mut ds = self.domains.lock().unwrap();
+        let Some(d) = ds.get_mut(&domain) else {
+            return RequestState::Rejected;
+        };
+        let Some(i) = d
+            .join_requests
+            .iter()
+            .position(|r| r.id == id && now < r.expires && ct_eq(r.secret_hash.as_bytes(), h.as_bytes()))
+        else {
+            return RequestState::Rejected;
+        };
+        let st = match d.join_requests[i].status.as_str() {
+            REQ_PENDING => return RequestState::Pending,
+            REQ_APPROVED => RequestState::Approved(Joined { domain: d.id.clone(), name: d.name.clone(), token: enroll_token(d) }),
+            _ => RequestState::Rejected,
+        };
+        d.join_requests.remove(i);
+        let _ = self.save(&ds);
+        st
+    }
+
+    /// 管理员批准或拒绝加入申请。
+    pub fn decide_request(&self, domain: &str, actor: &str, id: &str, approve: bool) -> Result<()> {
+        let now = self.now();
+        let ((), ds) = self.with_actor(domain, actor, ROLE_ADMIN, |d, _| {
+            let r = d
+                .join_requests
+                .iter_mut()
+                .find(|r| r.id == id && r.status == REQ_PENDING && now < r.expires)
+                .ok_or(DomainError::NoRequest)?;
+            r.status = if approve { REQ_APPROVED } else { REQ_REJECTED }.into();
+            r.decided_by = actor.into();
+            Ok(())
+        })?;
+        self.save(&ds)
+    }
+
     /// 凭邀请码加入域，返回分配的角色。
     pub fn join(&self, domain: &str, code: &str, user: &str, pass: &str) -> Result<String> {
         let domain = normalize_domain_id(domain);
@@ -724,6 +853,7 @@ impl DomainStore {
             members: vec![],
             invites: vec![],
             join_codes: vec![],
+            join_requests: vec![],
             count: d.users.len(),
         };
         if members {
@@ -766,6 +896,19 @@ impl DomainStore {
                     remaining: j.remaining,
                     created_by: j.created_by.clone(),
                     created: j.created,
+                })
+                .collect();
+            v.join_requests = d
+                .join_requests
+                .iter()
+                .filter(|r| r.status == REQ_PENDING && now < r.expires)
+                .map(|r| JoinRequestView {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                    host: r.host.clone(),
+                    os: r.os.clone(),
+                    ip: r.ip.clone(),
+                    created: r.created,
                 })
                 .collect();
         }
@@ -1071,5 +1214,37 @@ mod tests {
         let d = must_register(&s, "acme", "boss");
         let v = serde_json::to_value(&d).unwrap();
         assert!(v.get("join_codes").is_none(), "{v}");
+    }
+
+    #[test]
+    fn join_requests() {
+        let s = mem();
+        must_register(&s, "acme", "boss");
+        assert_eq!(s.create_request("nope", "pc", "h", "linux", "1.2.3.4").err(), Some(NoDomain));
+        let (id, sec) = s.create_request("ACME", "财务电脑", "pc1", "windows", "1.2.3.4").unwrap();
+        assert_eq!(s.request_state("acme", &id, &sec), RequestState::Pending);
+        assert_eq!(s.request_state("acme", &id, "wrong"), RequestState::Rejected);
+        let v = s.view("acme", true).unwrap();
+        assert_eq!(v.join_requests.len(), 1);
+        assert_eq!(v.join_requests[0].name, "财务电脑");
+        assert_eq!(s.decide_request("acme", "nobody", &id, true).err(), Some(Forbidden));
+        s.decide_request("acme", "boss", &id, true).unwrap();
+        assert_eq!(s.decide_request("acme", "boss", &id, false).err(), Some(NoRequest));
+        assert!(s.view("acme", true).unwrap().join_requests.is_empty());
+        let tok = s.enroll_token("acme", "boss").unwrap();
+        match s.request_state("acme", &id, &sec) {
+            RequestState::Approved(j) => assert_eq!(j.token, tok),
+            st => panic!("{st:?}"),
+        }
+        // 取走后记录删除
+        assert_eq!(s.request_state("acme", &id, &sec), RequestState::Rejected);
+        // 拒绝
+        let (id2, sec2) = s.create_request("acme", "", "pc2", "macos", "").unwrap();
+        s.decide_request("acme", "boss", &id2, false).unwrap();
+        assert_eq!(s.request_state("acme", &id2, &sec2), RequestState::Rejected);
+        // 过期
+        let (id3, sec3) = s.create_request("acme", "", "pc3", "linux", "").unwrap();
+        s.shift_clock(8 * 24 * 3600);
+        assert_eq!(s.request_state("acme", &id3, &sec3), RequestState::Rejected);
     }
 }

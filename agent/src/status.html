@@ -94,6 +94,8 @@
   .join .jrow { display: flex; gap: 8px; } .join .jrow .ipt { flex: 1; min-width: 0; height: 34px; font-family: var(--font-mono, ui-monospace, Menlo, monospace); letter-spacing: 1px; }
   .join .jrow .btn { height: 34px; padding: 0 18px; }
   .join .jhint { color: var(--text-3); font-size: 11.5px; overflow-wrap: anywhere; }
+  .join .apply { border-top: 1px dashed var(--line); padding-top: 12px; margin-top: 4px; display: flex; flex-direction: column; gap: 8px; }
+  .join .apply .btn { align-self: flex-start; }
   .msg { font-size: 12px; } .msg.ok { color: var(--ok); } .msg.err { color: var(--danger); }
   .rc { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
   .rcard { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 0; overflow: hidden; text-align: left; font: inherit; color: var(--text); cursor: default; display: flex; flex-direction: column; }
@@ -165,6 +167,13 @@
           <form class="jrow" id="joinForm" autocomplete="off"><input class="ipt" id="j-code" placeholder="加入码（例如 K7QM-48TZ）或整条加入链接" aria-label="加入码或加入链接" spellcheck="false"><button class="btn pri" type="submit" id="j-go">加入</button></form>
           <div class="jhint" id="j-hint"></div>
           <span class="msg" id="j-msg"></span>
+          <div class="apply" id="applyBox">
+            <div class="jh"><b>没有加入码？申请加入团队</b></div>
+            <form class="jrow" id="applyForm" autocomplete="off"><input class="ipt" id="a-domain" placeholder="团队标识，例如 acme" aria-label="团队标识" spellcheck="false" style="letter-spacing:0"><button class="btn" type="submit" id="a-go">提交申请</button></form>
+            <div class="jhint">团队标识就是管理员登录后台时填写的“域”。管理员在后台批准后，这台电脑会自动加入；批准前任何人都不能控制它。</div>
+          </div>
+          <div class="apply" id="applyState" hidden><div class="jh"><b id="a-state"></b></div><div class="jhint" id="a-sub"></div><div><button class="btn" type="button" id="a-cancel"></button></div></div>
+          <span class="msg" id="a-msg"></span>
         </div>
         <h3 style="margin-top:10px">服务器与本机设置</h3>
         <div class="box">
@@ -372,6 +381,17 @@ async function loadConfig() {
   $('#j-cur').textContent = c.domain_name ? `已加入：${c.domain_name}` : '';
   $('#j-title').textContent = c.configured ? '用加入码加入（或更换）团队' : '用加入码加入团队';
   joinHint();
+  // 加入申请：等待批准 / 被拒绝 / 可以提交
+  const ap = c.apply;
+  $('#applyBox').hidden = !!ap || c.configured; $('#applyState').hidden = !ap;
+  if (ap) {
+    const wait = ap.status === 'pending';
+    $('#a-state').textContent = wait ? `已向团队「${ap.domain}」提交加入申请，等待管理员批准…` : `加入团队「${ap.domain}」的申请被拒绝或已过期`;
+    $('#a-sub').textContent = wait ? `管理员在后台“域”页批准后，这台电脑会自动加入（可以关掉这个页面）。服务器：${ap.server}` : '可以向管理员确认后重新申请，或改用加入码。';
+    $('#a-cancel').textContent = wait ? '取消申请' : '重新申请';
+  }
+  clearTimeout(applyTimer);
+  if (ap?.status === 'pending') applyTimer = setTimeout(loadConfig, 3000);
   $('#f-token').value = '';
   $('#f-token').placeholder = c.token_set ? '已保存（留空则不修改）' : '有加入码时不用填；也可在管理后台“域”页复制';
   $('#f-name').value = c.name || '';
@@ -385,7 +405,20 @@ async function loadConfig() {
   $('#setup-title').textContent = c.configured ? '服务器' : '开始使用';
   if (!c.configured) rdeskShow('settings', 'server');
 }
-let defaultServer = '';
+let defaultServer = '', applyTimer = 0;
+async function post(path, body) {
+  return (await fetch(path, { method: 'POST', headers: { 'X-Rdesk': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+}
+$('#applyForm').onsubmit = async e => {
+  e.preventDefault();
+  const msg = $('#a-msg'); msg.className = 'msg'; msg.textContent = '正在提交…'; $('#a-go').disabled = true;
+  try {
+    const r = await post('/apply', { domain: $('#a-domain').value, server: $('#f-server').value });
+    if (r.ok) { msg.textContent = ''; await loadConfig(); } else { msg.className = 'msg err'; msg.textContent = r.error || '提交失败'; }
+  } catch { msg.className = 'msg err'; msg.textContent = '提交失败：rdesk 可能已退出'; }
+  $('#a-go').disabled = false;
+};
+$('#a-cancel').onclick = async () => { try { await post('/apply', { cancel: true }); } catch {} $('#a-msg').textContent = ''; loadConfig(); };
 // 加入码用哪台服务器：链接自带；否则用“服务器地址”里填的（首次即默认服务器）
 function joinHint() {
   const v = $('#j-code').value.trim(), link = /^[a-z]+:\/\/[^/]+\/join\//i.exec(v);
