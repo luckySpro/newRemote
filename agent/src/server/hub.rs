@@ -66,8 +66,9 @@ impl AgentInfo {
     }
 }
 
-/// 设备列表接口的 JSON 形状（字段名与 Go 版一致）。
-#[derive(Serialize, Clone, Debug, PartialEq)]
+/// 设备列表接口的 JSON 形状（字段名与 Go 版一致）。也是节点之间同步在线表的格式。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
 pub struct DeviceView {
     pub id: String,   // 9 位数字设备 ID
     pub host: String, // Agent 自报的机器 ID（旧版设备 ID，通常为主机名）
@@ -84,6 +85,9 @@ pub struct DeviceView {
     pub viewers: usize,
     pub addr: String,         // 设备来源 IP
     pub online_since: String, // 本次上线时间；离线时为最近一次上线时间
+    /// 设备在线所在的其他服务器节点名（多服务器）；本节点的设备为空，不输出
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub node: String,
 }
 
 /// 活动会话（/api/sessions）：一个查看者连着一台设备。
@@ -201,6 +205,18 @@ pub struct Hub {
     seq: AtomicU64,
     turn_port: u16,
     path: Option<PathBuf>,
+    /// 在线设备集合变化时加一（多服务器：通知节点间同步在线表）
+    presence: watch::Sender<u64>,
+    /// 下发给 Agent 的服务器节点地址（多服务器；为空则 hello 不带 nodes，与旧版一致）
+    nodes: Mutex<Vec<String>>,
+}
+
+/// 挂到设备上的一个查看者（本机浏览器或经其他节点转来的查看者）。
+pub struct ViewerLink {
+    pub vid: u64,
+    pub kick: Arc<Notify>,
+    pub frames: watch::Receiver<Option<axum::body::Bytes>>,
+    pub ctrl: mpsc::Receiver<Message>,
 }
 
 /// 是否为合法的 9 位数字设备 ID（首位非 0）。
@@ -281,6 +297,8 @@ impl Hub {
             seq: AtomicU64::new(1),
             turn_port,
             path,
+            presence: watch::channel(0).0,
+            nodes: Mutex::new(Vec::new()),
         })
     }
 
@@ -395,10 +413,36 @@ impl Hub {
                 viewers: d.viewers.len(),
                 addr: d.info.addr.clone(),
                 online_since: util::rfc3339(d.online_since),
+                node: String::new(),
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
+    }
+
+    /// 本节点的在线设备（不分域，供节点间同步在线表）。
+    pub fn online_snapshot(&self) -> Vec<DeviceView> {
+        let all = Identity { domain: String::new(), user: String::new(), role: "system".into() };
+        self.list(&all).into_iter().filter(|d| d.online).collect()
+    }
+
+    /// 设备是否在本节点在线。
+    pub fn is_online(&self, id: &str) -> bool {
+        self.devices.lock().unwrap().get(id).is_some_and(|d| d.conn.is_some())
+    }
+
+    /// 订阅在线设备集合的变化。
+    pub fn watch_presence(&self) -> watch::Receiver<u64> {
+        self.presence.subscribe()
+    }
+
+    fn bump_presence(&self) {
+        self.presence.send_modify(|n| *n += 1);
+    }
+
+    /// 设置 hello 里下发给 Agent 的服务器节点地址。
+    pub fn set_nodes(&self, nodes: Vec<String>) {
+        *self.nodes.lock().unwrap() = nodes;
     }
 
     /// 登录者可见的活动会话：系统管理员看全部，域成员只看本域。
@@ -471,6 +515,8 @@ impl Hub {
             false
         });
         self.save(&ds);
+        drop(ds);
+        self.bump_presence();
     }
 
     pub async fn handle_agent(self: &Hub, sock: WebSocket, domain: String, mut info: AgentInfo) {
@@ -529,11 +575,16 @@ impl Hub {
             self.save(&ds);
             id
         };
+        self.bump_presence();
         let label = format!("{domain}/{id}");
-        // 告诉 Agent 用哪个端口做 STUN（获取自己的公网映射地址），以及分配给它的数字设备 ID
-        let _ = tx.send(json(
-            serde_json::json!({"type": "hello", "stun_port": self.turn_port, "device_id": id}),
-        ));
+        // 告诉 Agent 用哪个端口做 STUN（获取自己的公网映射地址），以及分配给它的数字设备 ID；
+        // 多服务器时再附上可用的服务器节点（旧版 Agent 忽略未知字段）
+        let mut hello = serde_json::json!({"type": "hello", "stun_port": self.turn_port, "device_id": id});
+        let nodes = self.nodes.lock().unwrap().clone();
+        if !nodes.is_empty() {
+            hello["nodes"] = serde_json::json!(nodes);
+        }
+        let _ = tx.send(json(hello));
 
         let (mut sink, mut stream) = sock.split();
         let writer = tokio::spawn(async move {
@@ -602,44 +653,75 @@ impl Hub {
                 }
             }
         }
+        self.bump_presence();
         drop(tx);
         writer.abort();
         println!("agent offline: {label}");
     }
 
-    /// id 为数字设备 ID（已由 resolve 做过权限检查）；空串表示设备不存在或无权限，回 device offline。
-    pub async fn handle_viewer(self: &Hub, sock: WebSocket, id: String, user: String, ip: String) {
+    /// 把一个查看者挂到在线设备上：告诉查看端双方 IP、告诉 Agent 有控制端接入。设备不在线返回 None。
+    pub fn attach_viewer(&self, id: &str, user: String, ip: String) -> Option<ViewerLink> {
         let vid = self.next_id();
         let kick = Arc::new(Notify::new());
-        let (frames_tx, mut frames_rx) = watch::channel(None);
-        let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Message>(CTRL_QUEUE);
-        let (mut sink, mut stream) = sock.split();
-
-        let registered = {
-            let mut ds = self.devices.lock().unwrap();
-            match ds.get_mut(&id) {
-                Some(d) if d.conn.is_some() => {
-                    let h = ViewerHandle {
-                        kick: kick.clone(),
-                        frames: frames_tx,
-                        ctrl: ctrl_tx,
-                        user,
-                        ip,
-                        since: SystemTime::now(),
-                        stats: None,
-                    };
-                    // 告诉查看端双方 IP（服务端看到的地址），告诉 Agent 有控制端接入
-                    let _ = h.ctrl.try_send(json(serde_json::json!({"type": "session_info", "agent_ip": d.info.addr, "viewer_ip": h.ip})));
-                    if let Some(c) = &d.conn {
-                        let _ = c.tx.send(h.join_msg(vid));
-                    }
-                    d.viewers.insert(vid, h);
-                    true
-                }
-                _ => false,
-            }
+        let (frames_tx, frames_rx) = watch::channel(None);
+        let (ctrl_tx, ctrl_rx) = mpsc::channel::<Message>(CTRL_QUEUE);
+        let mut ds = self.devices.lock().unwrap();
+        let d = ds.get_mut(id).filter(|d| d.conn.is_some())?;
+        let h = ViewerHandle {
+            kick: kick.clone(),
+            frames: frames_tx,
+            ctrl: ctrl_tx,
+            user,
+            ip,
+            since: SystemTime::now(),
+            stats: None,
         };
-        if !registered {
+        let _ = h.ctrl.try_send(json(serde_json::json!({"type": "session_info", "agent_ip": d.info.addr, "viewer_ip": h.ip})));
+        if let Some(c) = &d.conn {
+            let _ = c.tx.send(h.join_msg(vid));
+        }
+        d.viewers.insert(vid, h);
+        Some(ViewerLink { vid, kick, frames: frames_rx, ctrl: ctrl_rx })
+    }
+
+    /// 查看者发来的文本消息：原样转给 Agent（view_stats 顺带记下，供 /api/sessions）。
+    pub fn viewer_input(&self, id: &str, vid: u64, t: &str) {
+        let mut ds = self.devices.lock().unwrap();
+        // 只读旁路：记下查看端回报的连接统计（不影响转发）
+        if t.len() < 4096 && t.starts_with("{\"type\":\"view_stats\"") {
+            if let Some(v) = ds.get_mut(id).and_then(|d| d.viewers.get_mut(&vid)) {
+                if let Ok(j) = serde_json::from_str::<serde_json::Value>(t) {
+                    v.stats = Some((sanitize_stats(&j), SystemTime::now()));
+                }
+            }
+        }
+        if let Some(c) = ds.get(id).and_then(|d| d.conn.as_ref()) {
+            let _ = c.tx.send(Message::Text(t.into())); // 键鼠输入，原样转发给 Agent
+        }
+    }
+
+    /// 查看者离开：通知 Agent；最后一个查看者离开时让 Agent 停止推流。
+    pub fn detach_viewer(&self, id: &str, vid: u64) {
+        let mut ds = self.devices.lock().unwrap();
+        if let Some(d) = ds.get_mut(id) {
+            if d.viewers.remove(&vid).is_none() {
+                return;
+            }
+            if let Some(c) = &d.conn {
+                let _ = c.tx.send(json(serde_json::json!({"type": "viewer_leave", "vid": vid})));
+            }
+            if d.viewers.is_empty() {
+                if let Some(c) = &d.conn {
+                    let _ = c.tx.send(json(serde_json::json!({"type": "stop"})));
+                }
+            }
+        }
+    }
+
+    /// id 为数字设备 ID（已由 resolve 做过权限检查）；空串表示设备不存在或无权限，回 device offline。
+    pub async fn handle_viewer(self: &Hub, sock: WebSocket, id: String, user: String, ip: String) {
+        let (mut sink, mut stream) = sock.split();
+        let Some(link) = self.attach_viewer(&id, user, ip) else {
             let _ = sink
                 .send(json(
                     serde_json::json!({"type": "error", "msg": "device offline"}),
@@ -647,17 +729,18 @@ impl Hub {
                 .await;
             let _ = sink.close().await;
             return;
-        }
+        };
+        let ViewerLink { vid, kick, mut frames, mut ctrl } = link;
         // 由浏览器决定传输方式：先发 webrtc_offer，失败再发 start（JPEG 兜底）
 
         let writer = tokio::spawn(async move {
             loop {
                 let m = tokio::select! {
-                    r = frames_rx.changed() => {
+                    r = frames.changed() => {
                         if r.is_err() { break }
-                        match frames_rx.borrow_and_update().clone() { Some(b) => Message::Binary(b), None => continue }
+                        match frames.borrow_and_update().clone() { Some(b) => Message::Binary(b), None => continue }
                     }
-                    m = ctrl_rx.recv() => match m { Some(m) => m, None => break },
+                    m = ctrl.recv() => match m { Some(m) => m, None => break },
                 };
                 if sink.send(m).await.is_err() {
                     break;
@@ -672,38 +755,14 @@ impl Hub {
             };
             let Some(Ok(msg)) = msg else { break };
             match msg {
-                Message::Text(t) => {
-                    let mut ds = self.devices.lock().unwrap();
-                    // 只读旁路：记下查看端回报的连接统计（不影响转发）
-                    if t.len() < 4096 && t.starts_with("{\"type\":\"view_stats\"") {
-                        if let Some(v) = ds.get_mut(&id).and_then(|d| d.viewers.get_mut(&vid)) {
-                            if let Ok(j) = serde_json::from_str::<serde_json::Value>(&t) {
-                                v.stats = Some((sanitize_stats(&j), SystemTime::now()));
-                            }
-                        }
-                    }
-                    if let Some(c) = ds.get(&id).and_then(|d| d.conn.as_ref()) {
-                        let _ = c.tx.send(Message::Text(t)); // 键鼠输入，原样转发给 Agent
-                    }
-                }
+                Message::Text(t) => self.viewer_input(&id, vid, &t),
                 Message::Close(_) => break,
                 _ => {}
             }
         }
 
         writer.abort();
-        let mut ds = self.devices.lock().unwrap();
-        if let Some(d) = ds.get_mut(&id) {
-            d.viewers.remove(&vid);
-            if let Some(c) = &d.conn {
-                let _ = c.tx.send(json(serde_json::json!({"type": "viewer_leave", "vid": vid})));
-            }
-            if d.viewers.is_empty() {
-                if let Some(c) = &d.conn {
-                    let _ = c.tx.send(json(serde_json::json!({"type": "stop"})));
-                }
-            }
-        }
+        self.detach_viewer(&id, vid);
     }
 }
 

@@ -3,6 +3,7 @@
 //! 命令行参数、环境变量、HTTP/WS 路径与消息协议与原 Go 版 rdesk-server 保持一致。
 
 mod auth;
+mod cluster;
 mod domain;
 mod domain_api;
 #[cfg(test)]
@@ -39,6 +40,14 @@ pub struct Config {
     pub tls_key: String,
     pub data: String,
     pub allow_register: bool,
+    /// 多服务器：节点间共享密钥（为空则不启用，与单机版行为一致）
+    pub cluster_key: String,
+    /// 多服务器：种子节点地址（逗号分隔）
+    pub peers: Vec<String>,
+    /// 多服务器：本节点给 Agent 与其他节点用的地址，例如 ws://1.2.3.4:8080
+    pub node_url: String,
+    /// 多服务器：节点名（后台显示），默认主机名
+    pub node_name: String,
 }
 
 fn env(k: &str, def: &str) -> String {
@@ -60,7 +69,12 @@ const USAGE: &str = "用法：rdesk-agent server [参数]
   -public-host 主机名    浏览器访问 TURN 用的主机名，默认取请求的 Host（RDESK_PUBLIC_HOST）
   -tls-cert / -tls-key   TLS 证书与私钥（可选，RDESK_TLS_CERT / RDESK_TLS_KEY）
   -data rdesk-data/domains.json  域与成员数据文件（RDESK_DATA）
-  -allow-register        允许任何人自助注册域，默认开启；-allow-register=false 关闭（RDESK_ALLOW_REGISTER=0）";
+  -allow-register        允许任何人自助注册域，默认开启；-allow-register=false 关闭（RDESK_ALLOW_REGISTER=0）
+多服务器（可选，不设 -cluster-key 时与单机版完全相同）：
+  -cluster-key 密钥      节点间共享密钥，所有节点相同（RDESK_CLUSTER_KEY）
+  -peers ws://a:8080,…   种子节点，至少写一个其他节点；其余节点会自动互相得知（RDESK_PEERS）
+  -node-url ws://本机:8080  本节点对外地址，下发给 Agent 作备用服务器、告诉其他节点（RDESK_NODE_URL）
+  -node-name 名称        节点名，后台显示用，默认主机名（RDESK_NODE_NAME）";
 
 /// 解析参数：兼容 Go flag 风格（-name value、-name=value、--name value，布尔量可单独出现）。
 pub fn parse_args(raw: &[String]) -> Result<Config, String> {
@@ -78,6 +92,10 @@ pub fn parse_args(raw: &[String]) -> Result<Config, String> {
         tls_key: env("RDESK_TLS_KEY", ""),
         data: env("RDESK_DATA", "rdesk-data/domains.json"),
         allow_register: env("RDESK_ALLOW_REGISTER", "1") != "0",
+        cluster_key: env("RDESK_CLUSTER_KEY", ""),
+        peers: split_list(&env("RDESK_PEERS", "")),
+        node_url: env("RDESK_NODE_URL", ""),
+        node_name: env("RDESK_NODE_NAME", ""),
     };
     let mut it = raw.iter();
     while let Some(a) = it.next() {
@@ -123,13 +141,35 @@ pub fn parse_args(raw: &[String]) -> Result<Config, String> {
             "tls-cert" => c.tls_cert = v,
             "tls-key" => c.tls_key = v,
             "data" => c.data = v,
+            "cluster-key" => c.cluster_key = v,
+            "peers" => c.peers = split_list(&v),
+            "node-url" => c.node_url = v,
+            "node-name" => c.node_name = v,
             _ => return Err(format!("未知参数 -{name}")),
         }
+    }
+    if c.cluster_key.is_empty() && (!c.peers.is_empty() || !c.node_url.is_empty()) {
+        return Err("多服务器需要同时设置 -cluster-key（所有节点相同）".into());
+    }
+    if c.node_name.is_empty() {
+        c.node_name = std::env::var("HOSTNAME")
+            .ok()
+            .or_else(|| {
+                std::process::Command::new("hostname").output().ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "node".into());
     }
     if c.admin_pass.is_empty() && !c.no_auth {
         return Err("必须设置 -admin-pass（或环境变量 RDESK_ADMIN_PASS）".into());
     }
     Ok(c)
+}
+
+/// 逗号分隔的列表，去掉空项。
+fn split_list(s: &str) -> Vec<String> {
+    s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
 }
 
 /// Go 的 ":8080" 写法表示监听所有地址。
@@ -146,6 +186,8 @@ pub struct App {
     pub auth: auth::Auth,
     pub hub: hub::Hub,
     pub turn: Option<Arc<turn::TurnServer>>,
+    /// 多服务器（未设置 -cluster-key 时为 None）
+    pub cluster: Option<Arc<cluster::Cluster>>,
 }
 
 type Shared = State<Arc<App>>;
@@ -171,6 +213,7 @@ pub fn router(app: Arc<App>) -> Router {
 
     Router::new()
         .route("/ws/agent", get(ws_agent))
+        .route("/ws/node", get(ws_node))
         .route(
             "/api/login",
             post(auth::handle_login).fallback(method_not_allowed),
@@ -273,6 +316,9 @@ pub async fn run(raw: &[String]) -> i32 {
         );
     }
     let addr = listen_addr(&cfg.addr);
+    let cluster = (!cfg.cluster_key.is_empty()).then(|| {
+        Arc::new(cluster::Cluster::new(&cfg.cluster_key, &cfg.node_name, &cfg.node_url, &cfg.peers))
+    });
     let app = Arc::new(App {
         auth: auth::Auth::new(
             &cfg.admin_user,
@@ -285,8 +331,13 @@ pub async fn run(raw: &[String]) -> i32 {
         ),
         hub,
         turn,
+        cluster,
         cfg,
     });
+    if let Some(c) = &app.cluster {
+        println!("多服务器：节点 {}（{}），种子节点 {:?}", c.name, if c.url.is_empty() { "未设置 -node-url" } else { &c.url }, app.cfg.peers);
+        c.start(&app);
+    }
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(l) => l,
         Err(e) => {
@@ -338,7 +389,19 @@ async fn api_devices(
     State(app): Shared,
     Extension(who): Extension<auth::Identity>,
 ) -> impl IntoResponse {
-    Json(app.hub.list(&who))
+    let mut list = app.hub.list(&who);
+    // 多服务器：合并其他节点上的在线设备（本节点在线的优先；本节点只有离线记录的换成对端的在线资料）
+    if let Some(c) = &app.cluster {
+        for d in c.remote_devices().into_iter().filter(|d| who.can_see(&d.domain)) {
+            match list.iter_mut().find(|x| x.id == d.id) {
+                Some(x) if x.online => {}
+                Some(x) => *x = d,
+                None => list.push(d),
+            }
+        }
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    Json(list)
 }
 
 /// 活动会话（远程状态）：仅系统管理员与域所有者/管理员可看，成员看不到其他人的 IP。
@@ -426,6 +489,12 @@ async fn api_server(
     });
     if who.is_system() {
         out["agent_token"] = serde_json::json!(app.cfg.agent_token);
+        if let Some(c) = &app.cluster {
+            let peers: Vec<_> = c.peer_list().into_iter()
+                .map(|(name, url, devices)| serde_json::json!({"name": name, "url": url, "devices": devices}))
+                .collect();
+            out["node"] = serde_json::json!({"name": c.name, "url": c.url, "peers": peers});
+        }
     }
     Json(out)
 }
@@ -476,7 +545,14 @@ async fn ws_agent(
 ) -> Response {
     let ip = client_ip(peer, &headers);
     let token = q.get("token").map(String::as_str).unwrap_or("");
-    let Some(domain) = agent_domain(&app, token) else {
+    let mut domain = agent_domain(&app, token);
+    // 多服务器：本节点不认识的令牌（别的节点上的域）向其他节点核验
+    if domain.is_none() {
+        if let Some(c) = &app.cluster {
+            domain = c.check_token(token).await;
+        }
+    }
+    let Some(domain) = domain else {
         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     };
     let Some(mut info) = hub::AgentInfo::from_query(&q) else {
@@ -508,12 +584,42 @@ async fn ws_view(
     if !who.can_see(&domain) {
         return (StatusCode::FORBIDDEN, "forbidden").into_response();
     }
+    // 多服务器：设备不在本节点在线、而在其他节点在线 → 经节点间连接转发
+    if let Some(c) = &app.cluster {
+        let local = app.hub.resolve(&who, &domain, &id);
+        if !local.as_ref().is_some_and(|i| app.hub.is_online(i)) {
+            let n = local.unwrap_or_else(|| hub::normalize_id(&id));
+            if let Some((link, d)) = c.find(&n).filter(|(_, d)| who.can_see(&d.domain)) {
+                let c = c.clone();
+                return match ws {
+                    Ok(ws) => ws.on_upgrade(move |sock| async move {
+                        c.bridge_viewer(sock, link, d.id, who.user.clone(), ip).await
+                    }),
+                    Err(e) => e.into_response(),
+                };
+            }
+        }
+    }
     // 数字设备 ID 全局唯一，按设备所在域做权限检查；找不到或无权限 → 空 ID → device offline（不泄露设备是否存在）
     let id = app.hub.resolve(&who, &domain, &id).unwrap_or_default();
     match ws {
         Ok(ws) => {
             ws.on_upgrade(move |sock| async move { app.hub.handle_viewer(sock, id, who.user.clone(), ip).await })
         }
+        Err(e) => e.into_response(),
+    }
+}
+
+/// 节点间连接（多服务器）：凭集群密钥接入。
+async fn ws_node(State(app): Shared, Query(q): Query<HashMap<String, String>>, ws: Upgrade) -> Response {
+    let Some(c) = app.cluster.clone() else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    if !c.check_key(q.get("key").map(String::as_str).unwrap_or("")) {
+        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+    }
+    match ws {
+        Ok(ws) => ws.on_upgrade(move |sock| c.accept(app, sock)),
         Err(e) => e.into_response(),
     }
 }

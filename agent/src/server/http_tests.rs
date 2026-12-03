@@ -40,6 +40,7 @@ async fn env_with(allow_register: bool, hub: hub::Hub) -> Env {
         ),
         hub,
         turn: None,
+        cluster: None,
         cfg,
     });
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -606,4 +607,129 @@ fn device_id_format() {
     assert_eq!(hub::normalize_id("123 456 789"), "123456789");
     assert_eq!(hub::normalize_id("123-456-789"), "123456789");
     assert_eq!(hub::normalize_id("pc 1"), "pc 1");
+}
+
+/// 多服务器节点：先绑定端口（节点地址要写进 -node-url），再起服务并启动节点互联。
+async fn env_node(name: &str, peers: &[SocketAddr]) -> Env {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let peers: Vec<String> = peers.iter().map(|p| format!("ws://{p}")).collect();
+    let mut args: Vec<String> = ["-agent-token", "global-token", "-admin-pass", "adminpass", "-turn-port", "0", "-cluster-key", "k3y", "-node-name", name]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    args.extend(["-node-url".to_string(), format!("ws://{addr}")]);
+    if !peers.is_empty() {
+        args.extend(["-peers".to_string(), peers.join(",")]);
+    }
+    let cfg = parse_args(&args).unwrap();
+    let cluster = Some(Arc::new(cluster::Cluster::new(&cfg.cluster_key, &cfg.node_name, &cfg.node_url, &cfg.peers)));
+    let app = Arc::new(App {
+        auth: auth::Auth::new("admin", "adminpass", b"0123456789abcdef0123456789abcdef".to_vec(), false, false, Arc::new(domain::DomainStore::open(None).unwrap()), true),
+        hub: hub::Hub::new(0),
+        turn: None,
+        cluster,
+        cfg,
+    });
+    app.cluster.as_ref().unwrap().start(&app);
+    let svc = router(app.clone()).into_make_service_with_connect_info::<tls::Peer>();
+    tokio::spawn(async move { axum::serve(l, svc).await.unwrap() });
+    Env { addr, app }
+}
+
+async fn wait_for<F: Fn() -> bool>(what: &str, f: F) {
+    for _ in 0..250 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("等待超时：{what}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_cross_node_view() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message as M;
+    // A ← B ← C：C 只知道 B，经 B 得知 A 后自动连上 A
+    let a = env_node("node-a", &[]).await;
+    let b = env_node("node-b", &[a.addr]).await;
+    let c = env_node("node-c", &[b.addr]).await;
+    let ca = a.app.cluster.clone().unwrap();
+    wait_for("C 经 B 得知并连上 A", || ca.peer_list().len() == 2).await;
+
+    // 域在 A 上注册；Agent 用该域的设备注册令牌接入 C（C 向其他节点核验令牌）
+    let mut owner = Client::default();
+    let (code, out) = owner.post(a.addr, "/api/register", serde_json::json!({"domain": "acme", "username": "boss", "password": "password1"})).await;
+    assert_eq!(code, 200, "{out}");
+    let (_, info) = owner.get(a.addr, "/api/domain").await;
+    let tok = info["enroll_token"].as_str().unwrap().to_string();
+    assert_eq!(dial_agent(c.addr, "wrong", "x").await.0, 401);
+    let url = format!("ws://{}/ws/agent?token={tok}&id=pc1&name=pc1&os=linux&desktop=0&shell=1&uid=u-1234567890abcdef", c.addr);
+    let (mut agent, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let hello: serde_json::Value = serde_json::from_str(agent.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(hello["type"], "hello");
+    let id = hello["device_id"].as_str().unwrap().to_string();
+    let nodes = hello["nodes"].as_array().expect("多服务器时 hello 带上节点地址");
+    assert_eq!(nodes.len(), 3, "{hello}");
+
+    // A 上的域所有者能看到 C 上的设备（node 标明所在节点）
+    let devs = wait_devices(&mut owner, a.addr, 1).await;
+    assert_eq!((devs[0]["id"].as_str(), devs[0]["online"].as_bool(), devs[0]["node"].as_str(), devs[0]["domain"].as_str()), (Some(id.as_str()), Some(true), Some("node-c"), Some("acme")));
+    // 别的域看不到
+    let mut other = Client::default();
+    assert_eq!(other.post(a.addr, "/api/register", serde_json::json!({"domain": "beta", "username": "bob", "password": "password1"})).await.0, 200);
+    wait_devices(&mut other, a.addr, 0).await;
+    assert!(view_first(a.addr, &other, &format!("id={id}")).await.contains("device offline"));
+
+    // 浏览器连 A，经节点间连接控制 C 上的设备
+    let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(format!("ws://{}/ws/view?id={id}", a.addr)).unwrap();
+    req.headers_mut().insert("Cookie", owner.cookie.clone().unwrap().parse().unwrap());
+    let (mut view, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let first = view.next().await.unwrap().unwrap();
+    assert!(first.to_text().unwrap().contains("session_info"), "{first}");
+    let join = agent.next().await.unwrap().unwrap();
+    assert!(join.to_text().unwrap().contains("viewer_join"), "{join}");
+    assert!(join.to_text().unwrap().contains("boss"), "{join}");
+
+    view.send(M::Text(r#"{"type":"key_down","key":"a"}"#.into())).await.unwrap();
+    let m = agent.next().await.unwrap().unwrap();
+    assert_eq!(m.to_text().unwrap(), r#"{"type":"key_down","key":"a"}"#);
+
+    agent.send(M::Text(r#"{"type":"clipboard","text":"你好"}"#.into())).await.unwrap();
+    let m = view.next().await.unwrap().unwrap();
+    assert_eq!(m.to_text().unwrap(), r#"{"type":"clipboard","text":"你好"}"#);
+    agent.send(M::Binary(vec![0xff, 0xd8, 1, 2, 3])).await.unwrap();
+    let m = view.next().await.unwrap().unwrap();
+    assert_eq!(m.into_data().to_vec(), vec![0xff, 0xd8, 1, 2, 3]);
+
+    // 浏览器离开 → Agent 收到 viewer_leave 和 stop
+    view.close(None).await.unwrap();
+    let mut got = vec![];
+    while got.len() < 2 {
+        let m = tokio::time::timeout(std::time::Duration::from_secs(5), agent.next()).await.unwrap().unwrap().unwrap();
+        if let Ok(t) = m.to_text() {
+            got.push(t.to_string());
+        }
+    }
+    assert!(got[0].contains("viewer_leave") && got[1].contains("\"stop\""), "{got:?}");
+
+    // Agent 换到 A（带上原 ID），数字 ID 不变；C 上的离线记录不影响
+    drop(agent);
+    let (id2, _agent2) = dial_agent_uid(a.addr, &tok, "pc1", "u-1234567890abcdef", &id).await;
+    assert_eq!(id2, id);
+    let devs = wait_devices(&mut owner, a.addr, 1).await;
+    assert_eq!(devs[0]["online"], true);
+    assert!(devs[0].get("node").is_none(), "本节点设备不带 node：{}", devs[0]);
+}
+
+#[test]
+fn cluster_flags_need_key() {
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert!(parse_args(&s(&["-admin-pass", "p", "-peers", "ws://a:8080"])).is_err());
+    let c = parse_args(&s(&["-admin-pass", "p", "-cluster-key", "k", "-peers", "ws://a:8080, http://b:8080"])).unwrap();
+    assert_eq!(c.peers, vec!["ws://a:8080", "http://b:8080"]);
+    assert_eq!(cluster::normalize_url("http://b:8080/"), "ws://b:8080");
+    assert_eq!(cluster::normalize_url("b:8080"), "ws://b:8080");
+    assert_eq!(cluster::normalize_url("https://r.example.com"), "wss://r.example.com");
 }
