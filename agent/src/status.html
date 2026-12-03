@@ -226,11 +226,11 @@ function render(d) {
   const lan = d.lan;
   const lanRows = !lan ? row('局域网发现', na('已关闭（--lan off）'))
     : !lan.ready ? row('局域网发现', na('等服务器签发设备证书后开始'))
-    : lan.peers.length ? lan.peers.map(p => row(esc(p.name || '—'), `<span class="mono">${esc(fmtId(p.id))}</span> · ${esc(p.addr)}${yes('已验证')}`,
+    : lan.peers.length ? lan.peers.map(p => row(esc(p.name || '—'), `<span class="mono">${esc(fmtId(p.id))}</span> · ${esc(p.addr)}${p.via && p.via !== '局域网' ? ' · ' + esc(p.via) : ''}${yes('已验证')}`,
         `证书指纹 ${p.fp}${p.domain ? '，域 ' + p.domain : ''}`)).join('')
-    : row('局域网发现', lan.error ? `<span class="err">${esc(lan.error)}</span>` : na('同一局域网里暂未发现本域的其他设备'), `监听端口 ${lan.port}，mDNS 服务 _rdesk._tcp`);
+    : row('局域网发现', lan.error ? `<span class="err">${esc(lan.error)}</span>` : na('同一局域网或 Tailscale 网络里暂未发现本域的其他设备'), `监听端口 ${lan.port}，mDNS 服务 _rdesk._tcp；装了 Tailscale 时也探测 tailnet 里的节点`);
   $('#groups').innerHTML = sect('连接', conn) + sect('权限与能力', caps)
-    + (lan ? sect(`局域网内的本域设备${lan.peers?.length ? ' · ' + lan.peers.length : ''}`, lanRows) : '');
+    + (lan ? sect(`附近的本域设备${lan.peers?.length ? ' · ' + lan.peers.length : ''}`, lanRows) : '');
   // 正在进行的画面会话：连接质量
   $('#streams').innerHTML = d.streams.map(s => {
     const a = s.agent || {}, w = s.view || {};

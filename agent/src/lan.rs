@@ -64,8 +64,19 @@ pub struct Peer {
     pub domain: String,
     pub fp: String,
     pub addr: String,
+    /// 经哪种网络发现：局域网 / Tailscale
+    pub via: &'static str,
     #[serde(skip)]
     seen: Option<Instant>,
+}
+
+/// 按对方地址判断经哪种网络连上：Tailscale 的地址段 100.64.0.0/10、fd7a:115c:a1e0::/48。
+fn via_of(ip: IpAddr) -> &'static str {
+    match ip {
+        IpAddr::V4(v) if v.octets()[0] == 100 && (v.octets()[1] & 0xc0) == 64 => "Tailscale",
+        IpAddr::V6(v) if v.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0] => "Tailscale",
+        _ => "局域网",
+    }
 }
 
 #[derive(Default)]
@@ -133,11 +144,12 @@ impl Lan {
             domain: cl.dom,
             fp: cert::fingerprint(&cl.pk),
             addr: addr.to_string(),
+            via: via_of(addr),
             seen: Some(Instant::now()),
         };
         let mut peers = self.peers.lock().unwrap();
         if !peers.contains_key(&cl.pk) {
-            println!("局域网发现本域设备：{}（{}，{}）", p.name, p.id, p.addr);
+            println!("{}发现本域设备：{}（{}，{}）", p.via, p.name, p.id, p.addr);
         }
         peers.insert(cl.pk, p);
     }
@@ -319,8 +331,25 @@ pub fn spawn(lan: Arc<Lan>) {
             }
         });
         let mut recheck = tokio::time::interval(RECHECK);
+        let mut ts_tick = tokio::time::interval(TS_POLL);
         loop {
             tokio::select! {
+                _ = ts_tick.tick() => {
+                    // Tailscale/Headscale 的虚拟内网不传组播（mDNS 收不到）：向本机 tailscale 要在线节点，逐个握手探测
+                    let Some(ips) = tailscale_peers().await else { continue };
+                    let mut eps = lan.endpoints.lock().unwrap();
+                    eps.retain(|k, _| !k.starts_with("ts:"));
+                    let mut new = Vec::new();
+                    for ip in ips {
+                        let a = SocketAddr::new(ip, PORT);
+                        eps.insert(format!("ts:{ip}"), a);
+                        new.push(a);
+                    }
+                    drop(eps);
+                    for a in new {
+                        check(&lan, a);
+                    }
+                }
                 f = rx.recv() => match f {
                     Some(Found::Up(name, addr)) => {
                         lan.endpoints.lock().unwrap().insert(name, addr);
@@ -362,6 +391,71 @@ fn check(lan: &Arc<Lan>, addr: SocketAddr) {
             Err(_) => {}
         }
     });
+}
+
+/// 多久向 tailscale 要一次节点列表
+const TS_POLL: Duration = Duration::from_secs(60);
+
+/// 本机 tailscale 客户端看到的在线节点地址（没装 tailscale 或没登录时为 None）。
+async fn tailscale_peers() -> Option<Vec<IpAddr>> {
+    let run = tokio::task::spawn_blocking(|| {
+        for bin in TS_BINS {
+            let mut cmd = std::process::Command::new(bin);
+            cmd.args(["status", "--json"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：不闪控制台窗口
+            }
+            if let Ok(o) = cmd.output() {
+                if o.status.success() {
+                    return Some(o.stdout);
+                }
+            }
+        }
+        None
+    });
+    let out = tokio::time::timeout(Duration::from_secs(10), run)
+        .await
+        .ok()?
+        .ok()??;
+    parse_tailscale(&out)
+}
+
+#[cfg(target_os = "macos")]
+const TS_BINS: &[&str] = &[
+    "tailscale",
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    "/usr/local/bin/tailscale",
+    "/opt/homebrew/bin/tailscale",
+];
+#[cfg(windows)]
+const TS_BINS: &[&str] = &["tailscale", r"C:\Program Files\Tailscale\tailscale.exe"];
+#[cfg(not(any(target_os = "macos", windows)))]
+const TS_BINS: &[&str] = &["tailscale", "/usr/bin/tailscale", "/usr/sbin/tailscale"];
+
+/// 解析 `tailscale status --json`：在线节点的 IPv4 地址（优先）或第一个地址。
+fn parse_tailscale(b: &[u8]) -> Option<Vec<IpAddr>> {
+    let v: serde_json::Value = serde_json::from_slice(b).ok()?;
+    if v["BackendState"].as_str().is_some_and(|s| s != "Running") {
+        return None;
+    }
+    let mut out = Vec::new();
+    for p in v["Peer"].as_object()?.values().take(1024) {
+        if p["Online"] == false {
+            continue;
+        }
+        let ips: Vec<IpAddr> = p["TailscaleIPs"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str()?.parse().ok()).collect())
+            .unwrap_or_default();
+        if let Some(ip) = ips.iter().find(|i| i.is_ipv4()).or(ips.first()) {
+            out.push(*ip);
+        }
+    }
+    Some(out)
 }
 
 enum Found {
@@ -477,6 +571,29 @@ mod tests {
         let (ra, rb) = pair(&fake, &b).await;
         assert!(ra.is_err());
         assert!(rb.is_err());
+    }
+
+    #[test]
+    fn tailscale_status() {
+        let j = br#"{"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"]},
+          "Peer":{"k1":{"HostName":"mac","Online":true,"TailscaleIPs":["100.101.102.103","fd7a:115c:a1e0::1"]},
+                  "k2":{"HostName":"off","Online":false,"TailscaleIPs":["100.64.0.9"]},
+                  "k3":{"HostName":"v6","Online":true,"TailscaleIPs":["fd7a:115c:a1e0::5"]}}}"#;
+        let mut ips = parse_tailscale(j).unwrap();
+        ips.sort();
+        assert_eq!(
+            ips,
+            vec![
+                "100.101.102.103".parse::<IpAddr>().unwrap(),
+                "fd7a:115c:a1e0::5".parse().unwrap()
+            ]
+        );
+        assert!(parse_tailscale(br#"{"BackendState":"NeedsLogin","Peer":{}}"#).is_none());
+        assert!(parse_tailscale(b"not json").is_none());
+        assert_eq!(via_of("100.101.102.103".parse().unwrap()), "Tailscale");
+        assert_eq!(via_of("fd7a:115c:a1e0::5".parse().unwrap()), "Tailscale");
+        assert_eq!(via_of("100.128.0.1".parse().unwrap()), "局域网");
+        assert_eq!(via_of("192.168.1.9".parse().unwrap()), "局域网");
     }
 
     #[test]
