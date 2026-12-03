@@ -78,7 +78,22 @@ pub fn save(s: &Settings) -> Result<()> {
 }
 
 /// 规范化服务器地址：接受 ws(s)://、http(s)://（换成对应的 ws）或只写主机:端口（按 ws:// 处理）。
+/// 多台服务器（多服务器节点）用逗号分隔，逐个规范化。
 pub fn normalize_server(s: &str) -> Result<String> {
+    if s.contains(',') {
+        let list: Vec<String> = s.split(',').filter(|x| !x.trim().is_empty()).map(normalize_one).collect::<Result<_>>()?;
+        if list.is_empty() {
+            bail!("请填写服务器地址");
+        }
+        if list.len() > 16 {
+            bail!("服务器地址最多 16 个");
+        }
+        return Ok(list.join(","));
+    }
+    normalize_one(s)
+}
+
+fn normalize_one(s: &str) -> Result<String> {
     let s = s.trim();
     if s.is_empty() {
         bail!("请填写服务器地址");
@@ -359,6 +374,8 @@ mod tests {
         assert!(normalize_server("ftp://x").is_err());
         assert!(normalize_server("ws://").is_err());
         assert!(normalize_server("a b").is_err());
+        assert_eq!(normalize_server("http://a:8080/, b:8080").unwrap(), "ws://a:8080,ws://b:8080");
+        assert!(normalize_server("ws://a:8080,ftp://b").is_err());
     }
 
     #[test]

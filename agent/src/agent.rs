@@ -104,6 +104,9 @@ struct DeviceState {
     uid: String,
     #[serde(default)]
     ids: std::collections::BTreeMap<String, String>,
+    /// 多服务器：服务器下发的其他节点地址，按配置的 --server 分开保存（换了服务器不会用到旧集群的节点）
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    nodes: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl DeviceState {
@@ -139,6 +142,86 @@ impl DeviceState {
         if let Err(e) = write() {
             eprintln!("保存设备身份 {} 失败：{e}（每次启动会被当作新设备）", path.display());
         }
+    }
+}
+
+/// 可连接的服务器：--server 写的（逗号分隔，按顺序）+ 服务器下发的其他节点。
+fn candidates(server: &str, dev: &DeviceState) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    let learned = dev.nodes.get(server).map(|n| n.as_slice()).unwrap_or(&[]);
+    for s in server.split(',').map(str::trim).chain(learned.iter().map(String::as_str)) {
+        if !s.is_empty() && !v.iter().any(|x| x.trim_end_matches('/') == s.trim_end_matches('/')) {
+            v.push(s.to_string());
+        }
+    }
+    v
+}
+
+/// 本机记住的数字 ID：优先这台服务器分配的，其次同一组服务器里任一台分配的（换节点不变号）。
+fn id_hint(dev: &DeviceState, srv: &str, cands: &[String]) -> String {
+    dev.ids
+        .get(srv)
+        .or_else(|| cands.iter().find_map(|c| dev.ids.get(c)))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// 只有一台服务器时原样返回；多台时并发测 TCP 连接耗时，连得上的按快慢排在前面，连不上的按原顺序排在后面。
+async fn order_by_latency(cands: Vec<String>) -> Vec<String> {
+    if cands.len() < 2 {
+        return cands;
+    }
+    let probes = cands.iter().map(|c| {
+        let c = c.clone();
+        async move {
+            let rest = c.split("://").nth(1).unwrap_or(&c);
+            let authority = rest.split('/').next().unwrap_or("").to_string();
+            let tls = c.starts_with("wss://");
+            let target = if authority.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) && !authority.ends_with(']') {
+                authority
+            } else {
+                format!("{authority}:{}", if tls { 443 } else { 80 })
+            };
+            let t = Instant::now();
+            match tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(target)).await {
+                Ok(Ok(_)) => Some(t.elapsed()),
+                _ => None,
+            }
+        }
+    });
+    let rtts = futures_util::future::join_all(probes).await;
+    let mut v: Vec<(usize, Option<Duration>, String)> =
+        cands.into_iter().zip(rtts).enumerate().map(|(i, (c, r))| (i, r, c)).collect();
+    v.sort_by_key(|(i, r, _)| (r.is_none(), r.unwrap_or_default(), *i));
+    v.into_iter().map(|(_, _, c)| c).collect()
+}
+
+#[cfg(test)]
+mod cluster_tests {
+    use super::*;
+
+    #[test]
+    fn server_candidates() {
+        let mut dev = DeviceState::default();
+        assert_eq!(candidates("ws://a:8080", &dev), vec!["ws://a:8080"]);
+        assert_eq!(candidates("ws://a:8080, ws://b:8080/,ws://a:8080/", &dev), vec!["ws://a:8080", "ws://b:8080/"]);
+        dev.nodes.insert("ws://a:8080".into(), vec!["ws://a:8080".into(), "ws://c:8080".into()]);
+        assert_eq!(candidates("ws://a:8080", &dev), vec!["ws://a:8080", "ws://c:8080"]);
+        // 换了服务器配置，不用旧集群的节点
+        assert_eq!(candidates("ws://x:8080", &dev), vec!["ws://x:8080"]);
+        dev.ids.insert("ws://c:8080".into(), "123456789".into());
+        let c = candidates("ws://a:8080", &dev);
+        assert_eq!(id_hint(&dev, "ws://a:8080", &c), "123456789");
+        assert_eq!(id_hint(&dev, "ws://x:8080", &["ws://x:8080".into()]), "");
+    }
+
+    #[tokio::test]
+    async fn latency_order_puts_unreachable_last() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ok = format!("ws://{}", l.local_addr().unwrap());
+        let dead = "ws://127.0.0.1:1".to_string();
+        let v = order_by_latency(vec![dead.clone(), ok.clone()]).await;
+        assert_eq!(v, vec![ok, dead]);
     }
 }
 
@@ -263,19 +346,13 @@ fn sanitize_view(v: &serde_json::Value) -> serde_json::Value {
     serde_json::Value::Object(out)
 }
 
-async fn session(
-    cfg: &Config,
-    input_tx: &std::sync::mpsc::Sender<input::InputEvent>,
-    clip: &Clip,
-    ctl_rx: &mut mpsc::UnboundedReceiver<status::Ctl>,
-    local: &Arc<std::sync::Mutex<Local>>,
-    dev: &mut DeviceState,
-    state_path: &std::path::Path,
-) -> anyhow::Result<()> {
-    let hint = dev.ids.get(&cfg.server).cloned().unwrap_or_default();
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// 连接一台服务器的 /ws/agent。
+async fn connect(cfg: &Config, srv: &str, hint: &str, uid: &str) -> anyhow::Result<Ws> {
     let url = format!(
         "{}/ws/agent?token={}&id={}&name={}&os={}&arch={}&desktop={}&shell=1&ver={}&osver={}&uid={}&num={}",
-        cfg.server.trim_end_matches('/'),
+        srv.trim_end_matches('/'),
         enc(&cfg.token),
         enc(&cfg.id),
         enc(&cfg.name),
@@ -284,19 +361,28 @@ async fn session(
         cfg.desktop as u8,
         env!("CARGO_PKG_VERSION"),
         enc(&cfg.os_version),
-        enc(&dev.uid),
-        enc(&hint)
+        enc(uid),
+        enc(hint)
     );
-    let (ws, _) = match tokio_tungstenite::connect_async(url).await {
-        Ok(x) => x,
-        Err(e) => {
-            local.lock().unwrap().last_error = format!("{e}");
-            return Err(e.into());
-        }
-    };
-    println!("已连接服务器 {}（机器 ID：{}）", cfg.server, cfg.id);
+    Ok(tokio_tungstenite::connect_async(url).await?.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn session(
+    cfg: &Config,
+    srv: &str,
+    ws: Ws,
+    input_tx: &std::sync::mpsc::Sender<input::InputEvent>,
+    clip: &Clip,
+    ctl_rx: &mut mpsc::UnboundedReceiver<status::Ctl>,
+    local: &Arc<std::sync::Mutex<Local>>,
+    dev: &mut DeviceState,
+    state_path: &std::path::Path,
+) -> anyhow::Result<()> {
+    println!("已连接服务器 {srv}（机器 ID：{}）", cfg.id);
     {
         let mut l = local.lock().unwrap();
+        l.server = srv.to_string();
         l.connected_since = Some(Instant::now());
         l.last_error.clear();
     }
@@ -434,14 +520,26 @@ async fn session(
                     Some("hello") => {
                         // 服务端告知 STUN 端口；主机名取自 --server
                         let port = v["stun_port"].as_u64().unwrap_or(0) as u16;
-                        stun = if port == 0 { None } else { resolve_stun(&cfg.server, port) };
+                        stun = if port == 0 { None } else { resolve_stun(srv, port) };
                         if let Some(s) = stun { println!("STUN 服务器 {s}"); }
                         // 服务器分配的数字设备 ID（旧版服务器不发，仍用机器 ID）
                         if let Some(num) = v["device_id"].as_str().filter(|n| !n.is_empty() && n.len() <= 32) {
                             println!("设备 ID：{}", fmt_id(num));
                             local.lock().unwrap().id = num.to_string();
-                            if dev.ids.get(&cfg.server).map(String::as_str) != Some(num) {
-                                dev.ids.insert(cfg.server.clone(), num.to_string());
+                            if dev.ids.get(srv).map(String::as_str) != Some(num) {
+                                dev.ids.insert(srv.to_string(), num.to_string());
+                                dev.save(state_path);
+                            }
+                        }
+                        // 多服务器：记下服务器下发的其他节点，本台连不上时改连它们（旧版服务器不发）
+                        if let Some(list) = v["nodes"].as_array() {
+                            let mut nodes: Vec<String> = list.iter().filter_map(|x| x.as_str())
+                                .filter(|x| x.len() <= 256 && (x.starts_with("ws://") || x.starts_with("wss://")))
+                                .take(32).map(|x| x.trim_end_matches('/').to_string()).collect();
+                            nodes.sort();
+                            if dev.nodes.get(&cfg.server) != Some(&nodes) {
+                                if nodes.len() > 1 { println!("可用服务器节点：{}", nodes.join("、")); }
+                                dev.nodes.insert(cfg.server.clone(), nodes);
                                 dev.save(state_path);
                             }
                         }
@@ -637,7 +735,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
             return;
         }
         "console" => {
-            if let Err(e) = service::open_console(&cfg.server) {
+            if let Err(e) = service::open_console(cfg.server.split(',').next().unwrap_or("").trim()) {
                 eprintln!("{e:#}");
                 std::process::exit(1);
             }
@@ -709,7 +807,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
     let local = Arc::new(std::sync::Mutex::new(Local {
         server: cfg.server.clone(),
         // 连上服务器前先显示上次分配的数字 ID
-        id: dev.ids.get(&cfg.server).cloned().unwrap_or_default(),
+        id: id_hint(&dev, "", &candidates(&cfg.server, &dev)),
         host: cfg.id.clone(),
         name: cfg.name.clone(),
         desktop: cfg.desktop,
@@ -739,7 +837,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
                 l.server = cfg.server.clone();
                 l.name = cfg.name.clone();
                 l.access = cfg.access.as_str();
-                l.id = dev.ids.get(&cfg.server).cloned().unwrap_or_default();
+                l.id = id_hint(&dev, "", &candidates(&cfg.server, &dev));
                 if !s.configured() {
                     l.last_error = "尚未设置服务器地址和设备注册令牌".into();
                 }
@@ -756,9 +854,29 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
                 continue;
             }
         }
-        match session(&cfg, &input_tx, &clip, &mut ctl_rx, &local, &mut dev, &state_path).await {
-            Ok(()) => { eprintln!("连接关闭"); backoff = 1; }
-            Err(e) => eprintln!("连接错误：{e:#}"),
+        // 依次尝试各台服务器（多台时最快的在前），连上一台就用它；断开后重新选
+        let cands = order_by_latency(candidates(&cfg.server, &dev)).await;
+        let mut conn = None;
+        for srv in &cands {
+            let hint = id_hint(&dev, srv, &cands);
+            match connect(&cfg, srv, &hint, &dev.uid).await {
+                Ok(ws) => {
+                    conn = Some((srv.clone(), ws));
+                    break;
+                }
+                Err(e) => {
+                    eprintln!("连接 {srv} 失败：{e:#}");
+                    local.lock().unwrap().last_error = format!("{e}");
+                }
+            }
+        }
+        match conn {
+            Some((srv, ws)) => match session(&cfg, &srv, ws, &input_tx, &clip, &mut ctl_rx, &local, &mut dev, &state_path).await {
+                Ok(()) => { eprintln!("连接关闭"); backoff = 1; }
+                Err(e) => eprintln!("连接错误：{e:#}"),
+            },
+            None if cands.len() > 1 => eprintln!("{} 台服务器都连不上", cands.len()),
+            None => {}
         }
         eprintln!("{backoff}s 后重连…");
         // 等待重连期间修改了设置：立即按新设置重连
