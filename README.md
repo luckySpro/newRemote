@@ -35,9 +35,11 @@ App 只有一个窗口（外加托盘 / 菜单栏图标），左侧导航栏在�
 App 用 Tauri（系统 WebView）实现，源码在 `app/`；后台服务就是随包安装的 `rdesk-agent`。
 Linux 上 App 依赖系统 WebKitGTK（.deb 会自动安装依赖）；无图形界面的服务器仍用单文件 `rdesk-agent`。
 
-| 本机 | 远程管理 | 首次设置 |
+界面配色由八套“色境”（中国传统色）驱动：在 App 左下角“设置 › 外观”里固定一套，或跟随系统浅色、深色各选一套（默认天青 / 黛夜）。
+
+| 本机（天青） | 远程管理（黛夜） | 设置 › 外观 |
 |---|---|---|
-| ![本机](docs/screenshots/app-local.png) | ![远程管理](docs/screenshots/app-console.png) | ![首次设置](docs/screenshots/desktop-first-run.png) |
+| ![本机](docs/screenshots/app-local-light.png) | ![远程管理](docs/screenshots/app-devices-dark.png) | ![设置](docs/screenshots/app-settings-light.png) |
 
 ## 快速开始（命令行 / 服务器）
 
