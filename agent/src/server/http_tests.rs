@@ -1000,3 +1000,123 @@ async fn http_account_update() {
     assert_eq!(owner.get(a, "/api/me").await.0, 200);
     assert_eq!(owner3.get(a, "/api/me").await.0, 401);
 }
+
+/// 兑换加入码（与客户端 desktop::redeem_join 相同的请求；服务端单独构建时没有客户端代码）
+async fn redeem(a: SocketAddr, code: &str) -> Result<serde_json::Value, u16> {
+    use futures_util::StreamExt;
+    match tokio_tungstenite::connect_async(format!("ws://{a}/ws/join?code={code}")).await {
+        Ok((mut ws, _)) => match ws.next().await {
+            Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t))) => Ok(serde_json::from_str(&t).unwrap()),
+            m => panic!("{m:?}"),
+        },
+        Err(tokio_tungstenite::tungstenite::Error::Http(r)) => Err(r.status().as_u16()),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+#[tokio::test]
+async fn device_join_codes() {
+    use serde_json::json;
+    let e = env(true).await;
+    let a = e.addr;
+    let mut owner = Client::default();
+    owner.post(a, "/api/register", json!({"domain": "acme", "name": "Acme 公司", "username": "boss", "password": "password1"})).await;
+    let (code, out) = owner.post(a, "/api/domain/joincodes", json!({"hours": 24, "uses": 1})).await;
+    assert_eq!(code, 200, "{out}");
+    let jc = out["code"].as_str().unwrap().to_string();
+    let (_, info) = owner.get(a, "/api/domain").await;
+    assert_eq!(info["join_codes"].as_array().unwrap().len(), 1, "{info}");
+
+    // 加入链接说明页（公开）
+    let (code, _) = Client::default().get(a, &format!("/join/{jc}")).await;
+    assert_eq!(code, 200);
+    // 不是 WebSocket 升级的请求不消耗加入码
+    assert_ne!(Client::default().get(a, &format!("/ws/join?code={jc}")).await.0, 101);
+
+    // 客户端兑换：拿到域设备注册令牌，再用它接入
+    let j = redeem(a, &jc).await.unwrap();
+    assert_eq!(j["type"], "joined");
+    assert_eq!((j["domain"].as_str().unwrap(), j["name"].as_str().unwrap()), ("acme", "Acme 公司"));
+    assert_eq!(j["token"], info["enroll_token"]);
+    let (st, _ws) = dial_agent(a, j["token"].as_str().unwrap(), "pc1").await;
+    assert_eq!(st, 101);
+
+    // 用过一次即失效
+    assert_eq!(redeem(a, &jc).await.unwrap_err(), 401);
+    let (_, info) = owner.get(a, "/api/domain").await;
+    assert!(info["join_codes"].as_array().is_none_or(|v| v.is_empty()), "{info}");
+
+    // 作废
+    let (_, out) = owner.post(a, "/api/domain/joincodes", json!({"hours": 24, "uses": 5})).await;
+    assert_eq!(owner.post(a, "/api/domain/joincodes/revoke", json!({"id": out["id"]})).await.0, 200);
+    assert_eq!(redeem(a, out["code"].as_str().unwrap()).await.unwrap_err(), 401);
+
+    // 未登录不能生成
+    assert_eq!(Client::default().post(a, "/api/domain/joincodes", json!({})).await.0, 401);
+    // 客户端的兑换代码与服务端对得上
+    #[cfg(feature = "agent")]
+    {
+        let (_, out) = owner.post(a, "/api/domain/joincodes", json!({"hours": 24, "uses": 1})).await;
+        let link = format!("http://{a}/join/{}", out["code"].as_str().unwrap());
+        let (srv, code) = crate::desktop::parse_join(&link).unwrap();
+        let j = crate::desktop::redeem_join(&srv.unwrap(), &code).await.unwrap();
+        assert_eq!(j.domain, "acme");
+        let err = crate::desktop::redeem_join(&format!("ws://{a}"), &code).await.unwrap_err().to_string();
+        assert!(err.contains("无效"), "{err}");
+    }
+}
+
+async fn next_json(ws: &mut AgentWs) -> serde_json::Value {
+    use futures_util::StreamExt;
+    match tokio::time::timeout(std::time::Duration::from_secs(10), ws.next()).await {
+        Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t)))) => serde_json::from_str(&t).unwrap(),
+        m => panic!("{m:?}"),
+    }
+}
+
+#[tokio::test]
+async fn device_join_requests() {
+    use serde_json::json;
+    use tokio_tungstenite::tungstenite::Error as WsErr;
+    let e = env(true).await;
+    let a = e.addr;
+    let mut owner = Client::default();
+    owner.post(a, "/api/register", json!({"domain": "acme", "name": "Acme 公司", "username": "boss", "password": "password1"})).await;
+    // 域不存在 → 404
+    match tokio_tungstenite::connect_async(format!("ws://{a}/ws/apply?domain=nope&host=pc")).await {
+        Err(WsErr::Http(r)) => assert_eq!(r.status().as_u16(), 404),
+        r => panic!("{:?}", r.map(|_| ())),
+    }
+    // 提交申请，拿到 rid/secret 后断开
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{a}/ws/apply?domain=acme&name=%E8%B4%A2%E5%8A%A1&host=pc1&os=windows")).await.unwrap();
+    let p = next_json(&mut ws).await;
+    assert_eq!(p["type"], "pending", "{p}");
+    let (rid, sec) = (p["rid"].as_str().unwrap().to_string(), p["secret"].as_str().unwrap().to_string());
+    drop(ws);
+    let (_, info) = owner.get(a, "/api/domain").await;
+    let reqs = info["join_requests"].as_array().unwrap();
+    assert_eq!((reqs.len(), reqs[0]["name"].as_str().unwrap(), reqs[0]["ip"].as_str().unwrap()), (1, "财务", "127.0.0.1"), "{info}");
+    // 续等，期间管理员批准 → 收到令牌
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{a}/ws/apply?domain=acme&rid={rid}&secret={sec}")).await.unwrap();
+    assert_eq!(owner.post(a, "/api/domain/requests/approve", json!({"id": rid})).await.0, 200);
+    let j = next_json(&mut ws).await;
+    assert_eq!(j["type"], "joined", "{j}");
+    assert_eq!(j["token"], info["enroll_token"]);
+    // 结果已取走：再查按拒绝处理
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{a}/ws/apply?domain=acme&rid={rid}&secret={sec}")).await.unwrap();
+    assert_eq!(next_json(&mut ws).await["type"], "rejected");
+    // 拒绝
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{a}/ws/apply?domain=acme&host=pc2")).await.unwrap();
+    let p = next_json(&mut ws).await;
+    assert_eq!(owner.post(a, "/api/domain/requests/reject", json!({"id": p["rid"]})).await.0, 200);
+    assert_eq!(next_json(&mut ws).await["type"], "rejected");
+    assert_eq!(owner.post(a, "/api/domain/requests/approve", json!({"id": p["rid"]})).await.0, 404);
+    // 客户端代码：提交申请 → 后台批准 → 拿到令牌
+    #[cfg(feature = "agent")]
+    {
+        let ap = crate::desktop::submit_apply(&format!("ws://{a}"), "acme", "pc3").await.unwrap();
+        assert_eq!(owner.post(a, "/api/domain/requests/approve", json!({"id": ap.rid})).await.0, 200);
+        let err = crate::desktop::submit_apply(&format!("ws://{a}"), "nope", "pc4").await.unwrap_err().to_string();
+        assert!(err.contains("找不到"), "{err}");
+    }
+}

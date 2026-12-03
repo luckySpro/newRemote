@@ -14,7 +14,11 @@ use tokio_tungstenite::tungstenite::Message;
 #[derive(Clone)]
 struct Config {
     server: String,
+    /// 命令行或环境变量明确给了服务器地址（--join 只写加入码时用它，否则用内置默认服务器）
+    server_set: bool,
     token: String,
+    /// --join：加入码或加入链接，启动时换成域设备注册令牌
+    join: String,
     id: String, // 机器 ID（默认主机名）：旧版协议的设备 ID，现在只用于兼容与显示
     id_explicit: bool,
     name: String,
@@ -33,9 +37,9 @@ struct Config {
     lan: bool,
 }
 
-fn parse_args(raw: &[String]) -> Config {
-    let mut args = raw.iter().cloned();
-    let host = std::env::var("COMPUTERNAME")
+/// 本机机器名（默认设备 ID 与名称）
+pub fn host_name() -> String {
+    std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .ok()
         .or_else(|| {
@@ -43,10 +47,17 @@ fn parse_args(raw: &[String]) -> Config {
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|s| !s.is_empty())
         })
-        .unwrap_or_else(|| "agent".into());
+        .unwrap_or_else(|| "agent".into())
+}
+
+fn parse_args(raw: &[String]) -> Config {
+    let mut args = raw.iter().cloned();
+    let host = host_name();
     let mut c = Config {
         server: std::env::var("RDESK_SERVER").unwrap_or_else(|_| "ws://127.0.0.1:8080".into()),
+        server_set: std::env::var_os("RDESK_SERVER").is_some(),
         token: std::env::var("RDESK_AGENT_TOKEN").unwrap_or_default(),
+        join: String::new(),
         id: host.clone(),
         id_explicit: false,
         name: host,
@@ -78,8 +89,12 @@ fn parse_args(raw: &[String]) -> Config {
         }
         let v = args.next().unwrap_or_default();
         match a.as_str() {
-            "--server" => c.server = v,
+            "--server" => {
+                c.server = v;
+                c.server_set = true;
+            }
             "--token" => c.token = v,
+            "--join" => c.join = v,
             "--id" => {
                 c.id = v;
                 c.id_explicit = true;
@@ -342,7 +357,7 @@ fn resolve_stun(server: &str, port: u16) -> Option<std::net::SocketAddr> {
     addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied()
 }
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
@@ -847,6 +862,7 @@ pub fn usage() -> ! {
     eprintln!(
         "用法：\n  rdesk-agent [run] --server ws://host:8080 --token 令牌 [--name 名称] [--fps 15] [--bitrate 2500] [--access auto|ask|deny]\n  \
          rdesk-agent install --server ... --token ... [--name 名称]   安装为开机自启服务\n  \
+         rdesk-agent install --join 加入码或加入链接 [--name 名称]   用管理员给的加入码安装（自动换成令牌）\n  \
          rdesk-agent uninstall                                     卸载服务\n  \
          rdesk-agent console [--server ...]                        打开管理控制台\n  \
          rdesk-agent desktop                                       桌面版：后台运行并在浏览器打开本机界面（不带参数双击运行同此）\n  \
@@ -857,16 +873,59 @@ pub fn usage() -> ! {
     std::process::exit(2);
 }
 
+/// 去掉带值参数（如 --join 码）
+fn without_args(args: &[String], drop: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if drop.contains(&a.as_str()) {
+            it.next();
+        } else {
+            out.push(a.clone());
+        }
+    }
+    out
+}
+
 /// Agent 子命令入口（run/install/uninstall/console）。
 pub async fn run(cmd: &str, rest: Vec<String>) {
     let mut cfg = parse_args(&rest);
     let mut desktop_mode = false;
+    let mut rest = rest;
+    // --join：用加入码换取域设备注册令牌；安装时把服务参数改写成 --server/--token（服务重启不会重复消耗加入码）
+    if !cfg.join.is_empty() && matches!(cmd, "run" | "install") {
+        let (link, code) = desktop::parse_join(&cfg.join).unwrap_or_else(|e| {
+            eprintln!("{e:#}");
+            std::process::exit(2);
+        });
+        let server = match link {
+            Some(s) => s,
+            None if cfg.server_set => desktop::normalize_server(&cfg.server).unwrap_or_else(|e| {
+                eprintln!("{e:#}");
+                std::process::exit(2);
+            }),
+            None => desktop::DEFAULT_SERVER.to_string(),
+        };
+        match desktop::redeem_join(&server, &code).await {
+            Ok(j) => {
+                println!("已加入「{}」（服务器 {server}）", if j.name.is_empty() { &j.domain } else { &j.name });
+                cfg.server = server.clone();
+                cfg.token = j.token.clone();
+                rest = without_args(&rest, &["--join", "--server", "--token"]);
+                rest.extend(["--server".to_string(), server, "--token".to_string(), j.token]);
+            }
+            Err(e) => {
+                eprintln!("加入失败：{e:#}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     match cmd {
         "run" => {}
         "install" => {
             if cfg.token.is_empty() {
-                eprintln!("安装需要 --server 和 --token");
+                eprintln!("安装需要 --server 和 --token（或 --join 加入码）");
                 std::process::exit(2);
             }
             if let Err(e) = service::install(&rest) {
@@ -1061,5 +1120,14 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
             }
         }
         backoff = (backoff * 2).clamp(1, 60);
+    }
+}
+
+#[cfg(test)]
+mod join_args_tests {
+    #[test]
+    fn join_args_are_rewritten() {
+        let a: Vec<String> = ["--join", "K7QM-48TZ", "--name", "pc", "--server", "ws://x"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(super::without_args(&a, &["--join", "--server", "--token"]), vec!["--name", "pc"]);
     }
 }
