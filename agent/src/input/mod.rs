@@ -523,7 +523,7 @@ impl Retry {
             Err(e) => {
                 let mut why = format!("{e:#}");
                 if cfg!(target_os = "macos") {
-                    why = format!("没有“辅助功能”权限：请在 系统设置 → 隐私与安全性 → 辅助功能 中允许 rdesk（{why}）");
+                    why = "没有“辅助功能”权限".to_string();
                 }
                 if first {
                     eprintln!("键鼠控制暂不可用，收到控制操作时会自动重试：{why}");
@@ -545,7 +545,9 @@ impl InputSink for Retry {
                 self.area = Some(a);
                 return;
             }
-            let due = self.last_try.map(|t| t.elapsed() >= std::time::Duration::from_secs(3)).unwrap_or(true);
+            // macOS 上一旦检测到已授权就立即重试，不等 3 秒
+            let due = self.last_try.map(|t| t.elapsed() >= std::time::Duration::from_secs(3)).unwrap_or(true)
+                || crate::perm::status().map(|(a, _)| a).unwrap_or(false);
             if due {
                 self.try_open();
             }

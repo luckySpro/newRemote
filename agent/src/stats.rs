@@ -202,7 +202,10 @@ impl Local {
             "online_secs": self.connected_since.map(|t| (now - t).as_secs()),
             "last_error": self.last_error,
             "access": self.access,
-            "input_ok": crate::input::AVAILABLE.load(std::sync::atomic::Ordering::Relaxed),
+            // macOS 刚授权“辅助功能”时也立即显示可用（下一次控制操作时会真正初始化）
+            "input_ok": crate::input::AVAILABLE.load(std::sync::atomic::Ordering::Relaxed)
+                || crate::perm::status().map(|(a, _)| a).unwrap_or(false),
+            "perm": crate::perm::status().map(|(a, s)| json!({"accessibility": a, "screen": s})),
             "input_error": crate::input::UNAVAILABLE_REASON.lock().unwrap().clone(),
             "info": agent_info(&self.os_version),
             "viewers": self.viewers.iter().map(|(vid, user, ip, since)| json!({

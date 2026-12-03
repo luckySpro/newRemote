@@ -2,6 +2,7 @@
 //!   GET /             状态网页（每秒刷新）
 //!   GET /status.json  JSON 数据（`rdesk-agent status` 读取）
 //!   POST /disconnect  断开所有远程控制（须带 X-Rdesk: 1 头，防止其它网站跨站提交）
+//!   POST /permission?kind=accessibility|screen  macOS：弹出授权提示并打开系统设置对应页面（须带 X-Rdesk: 1）
 //! 桌面模式（rdesk-agent desktop）另有：
 //!   GET /config.json  服务器设置（不含令牌本身）
 //!   POST /config      保存设置并重连（JSON，须带 X-Rdesk: 1）
@@ -150,6 +151,17 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
                     if trusted {
                         let _ = ctl.send(Ctl::Kick);
                         ("200 OK", "application/json", "{\"ok\":true}".to_string())
+                    } else {
+                        forbidden()
+                    }
+                } else if req.starts_with("POST /permission?") {
+                    if trusted {
+                        let kind = path.split("kind=").nth(1).unwrap_or("").split('&').next().unwrap_or("");
+                        let v = match crate::perm::request(kind) {
+                            Ok(()) => serde_json::json!({"ok": true}),
+                            Err(e) => serde_json::json!({"ok": false, "error": e}),
+                        };
+                        ("200 OK", "application/json", v.to_string())
                     } else {
                         forbidden()
                     }
