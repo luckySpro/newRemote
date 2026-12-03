@@ -3,7 +3,7 @@
 
 use crate::stats::{self, Local, StreamStats};
 use crate::notify::{self, Access};
-use crate::{capture, cert, clipboard, lan, desktop, files, input, service, shell, status, webrtc};
+use crate::{capture, cert, clipboard, cursor, lan, desktop, files, input, service, shell, status, webrtc};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -720,6 +720,7 @@ async fn session(
                     if let Err(e) = sink.send(Message::Text(msg.to_string())).await { return finish(Err(e.into()), &mut streams, &mut shells, local); }
                 }
                 clip.h.watch.store(!streams.is_empty(), Ordering::Relaxed);
+                clip.cursor.store(cfg.desktop && !streams.is_empty(), Ordering::Relaxed);
                 let mut l = local.lock().unwrap();
                 l.streams = snaps;
                 l.views.retain(|(_, _, t)| t.elapsed() < Duration::from_secs(30));
@@ -748,6 +749,8 @@ fn stop_streams(streams: &mut Vec<Stream>) {
 /// 剪贴板线程句柄，以及它向当前会话发消息的通道（每次重连更新）
 struct Clip {
     h: clipboard::Handle,
+    /// 有画面会话时轮询并下发远端指针位置
+    cursor: Arc<AtomicBool>,
     out: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<String>>>>,
 }
 
@@ -905,7 +908,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
 
     let input_tx = spawn_input();
     let clip_out = Arc::new(std::sync::Mutex::new(None));
-    let clip = Clip { h: clipboard::spawn(clip_out.clone(), input_tx.clone()), out: clip_out };
+    let clip = Clip { h: clipboard::spawn(clip_out.clone(), input_tx.clone()), cursor: cursor::spawn(clip_out.clone()), out: clip_out };
     let mut backoff = 1u64;
     let host_name = cfg.name.clone();
     loop {
@@ -962,6 +965,8 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
             None if cands.len() > 1 => eprintln!("{} 台服务器都连不上", cands.len()),
             None => {}
         }
+        clip.h.watch.store(false, Ordering::Relaxed);
+        clip.cursor.store(false, Ordering::Relaxed);
         eprintln!("{backoff}s 后重连…");
         // 等待重连期间修改了设置：立即按新设置重连
         let sleep = tokio::time::sleep(Duration::from_secs(backoff));
