@@ -114,7 +114,7 @@ pub struct Cluster {
     bridges: Mutex<HashMap<u64, Bridge>>,
     served: Mutex<HashMap<(u64, u64), Served>>,
     tokens: Mutex<HashMap<String, String>>,
-    pending: Mutex<HashMap<u64, oneshot::Sender<Option<String>>>>,
+    pending: Mutex<HashMap<u64, oneshot::Sender<serde_json::Value>>>,
     /// 正在主动拨的节点地址（种子节点 + 从其他节点得知的节点），避免重复拨
     dialing: Mutex<HashMap<String, Arc<Dialer>>>,
 }
@@ -345,6 +345,17 @@ impl Cluster {
         if let Some(d) = self.tokens.lock().unwrap().get(token) {
             return Some(d.clone());
         }
+        let d = self
+            .ask_all(serde_json::json!({"t": "tok", "token": token}), "domain")
+            .await?
+            .as_str()?
+            .to_string();
+        self.tokens.lock().unwrap().insert(token.to_string(), d.clone());
+        Some(d)
+    }
+
+    /// 向所有相连节点发同一个请求（自动加上请求号 q），返回第一个 field 不为 null 的回复的该字段。
+    async fn ask_all(&self, mut req: serde_json::Value, field: &'static str) -> Option<serde_json::Value> {
         let links: Vec<u64> = self.links.lock().unwrap().keys().copied().collect();
         if links.is_empty() {
             return None;
@@ -354,27 +365,29 @@ impl Cluster {
             let q = self.next();
             let (otx, orx) = oneshot::channel();
             self.pending.lock().unwrap().insert(q, otx);
-            self.send(
-                link,
-                text(serde_json::json!({"t": "tok", "q": q, "token": token})),
-            );
+            req["q"] = q.into();
+            self.send(link, text(req.clone()));
             let tx = tx.clone();
             tokio::spawn(async move {
                 let r = tokio::time::timeout(Duration::from_secs(3), orx).await;
-                let _ = tx.send(r.ok().and_then(|r| r.ok()).flatten());
+                let _ = tx.send(r.ok().and_then(|r| r.ok()));
             });
         }
         drop(tx);
         while let Some(r) = rx.recv().await {
-            if let Some(d) = r {
-                self.tokens
-                    .lock()
-                    .unwrap()
-                    .insert(token.to_string(), d.clone());
-                return Some(d);
+            if let Some(v) = r.map(|mut v| v[field].take()).filter(|v| !v.is_null()) {
+                return Some(v);
             }
         }
         None
+    }
+
+    /// 为接在本节点、但所在域在其他节点上的设备签发证书：请域所在节点代签（sign/signr）。
+    pub async fn remote_cert(&self, dom: &str, id: &str, pk: &str) -> Option<super::certs::Bundle> {
+        let v = self
+            .ask_all(serde_json::json!({"t": "sign", "dom": dom, "id": id, "pk": pk}), "bundle")
+            .await?;
+        serde_json::from_value(v).ok()
     }
 
     /// 浏览器连在本节点、设备在对端节点：经节点间连接转发信令与 JPEG 帧。
@@ -636,10 +649,21 @@ impl Cluster {
                     text(serde_json::json!({"t": "tokr", "q": v["q"], "domain": domain})),
                 );
             }
-            "tokr" => {
+            // 代签设备证书：只有域在本节点上才签（域的签名密钥只在这里）
+            "sign" => {
+                let dom = s("dom");
+                let bundle = (!dom.is_empty() && app.auth.domains.exists(&dom))
+                    .then(|| app.hub.certs.issue(&dom, &s("id"), &s("pk"), None))
+                    .flatten();
+                self.send(
+                    link,
+                    text(serde_json::json!({"t": "signr", "q": v["q"], "bundle": bundle})),
+                );
+            }
+            "tokr" | "signr" => {
                 let q = v["q"].as_u64().unwrap_or(0);
                 if let Some(tx) = self.pending.lock().unwrap().remove(&q) {
-                    let _ = tx.send(v["domain"].as_str().map(str::to_string));
+                    let _ = tx.send(v);
                 }
             }
             _ => {}

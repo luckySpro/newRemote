@@ -43,6 +43,7 @@ async fn env_with(allow_register: bool, hub: hub::Hub) -> Env {
         cluster: None,
         cfg,
     });
+    install_cert_hook(&app);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     let svc = router(app.clone()).into_make_service_with_connect_info::<tls::Peer>();
@@ -132,6 +133,93 @@ async fn dial_agent_uid(addr: SocketAddr, token: &str, host: &str, uid: &str, nu
     let v: serde_json::Value = serde_json::from_str(m.to_text().unwrap()).unwrap();
     assert_eq!(v["type"], "hello", "{v}");
     (v["device_id"].as_str().unwrap().to_string(), ws)
+}
+
+/// 带设备公钥的新版 Agent：返回数字 ID、证书消息（服务端不发则为 None）与连接。
+async fn dial_agent_pk(addr: SocketAddr, token: &str, host: &str, uid: &str, pk: &str) -> (String, Option<serde_json::Value>, AgentWs) {
+    use futures_util::StreamExt;
+    let url = format!("ws://{addr}/ws/agent?token={token}&id={host}&name={host}&os=linux&desktop=0&shell=1&uid={uid}&pk={pk}");
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let m = ws.next().await.unwrap().unwrap();
+    let v: serde_json::Value = serde_json::from_str(m.to_text().unwrap()).unwrap();
+    assert_eq!(v["type"], "hello", "{v}");
+    let cert = match tokio::time::timeout(std::time::Duration::from_millis(1500), ws.next()).await {
+        Ok(Some(Ok(m))) => Some(serde_json::from_str::<serde_json::Value>(m.to_text().unwrap()).unwrap()),
+        _ => None,
+    };
+    (v["device_id"].as_str().unwrap().to_string(), cert, ws)
+}
+
+/// 校验证书消息，返回证书内容与签发者公钥。
+fn check_cert(m: &serde_json::Value, pk: &str) -> (crate::cert::Claims, Vec<String>) {
+    assert_eq!(m["type"], "cert", "{m}");
+    let c: crate::cert::Cert = serde_json::from_value(m["cert"].clone()).unwrap();
+    let trust: Vec<String> = serde_json::from_value(m["trust"].clone()).unwrap();
+    let cl = crate::cert::verify(&c, &trust, crate::cert::now()).unwrap();
+    assert_eq!(cl.pk, pk);
+    (cl, trust)
+}
+
+fn new_pk() -> String {
+    crate::cert::public_of(&crate::cert::signing_key(&crate::cert::new_seed()).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn device_certs() {
+    let e = env(true).await;
+    let a = e.addr;
+    let mut owner = Client::default();
+    owner.post(a, "/api/register", serde_json::json!({"domain": "acme", "username": "boss", "password": "password1"})).await;
+    let (_, info) = owner.get(a, "/api/domain").await;
+    let tok = info["enroll_token"].as_str().unwrap().to_string();
+
+    // 新版 Agent（带公钥）拿到本域签发的证书
+    let pk1 = new_pk();
+    let (id, m, ws) = dial_agent_pk(a, &tok, "pc1", "u-aaaaaaaaaaaaaaaa", &pk1).await;
+    let (cl, trust) = check_cert(&m.expect("应收到证书"), &pk1);
+    assert_eq!((cl.id.as_str(), cl.dom.as_str()), (id.as_str(), "acme"));
+    assert_eq!(Some(trust[0].clone()), e.app.hub.certs.public("acme"));
+
+    // 旧版 Agent（不带公钥、或公钥格式不对）收不到任何新消息
+    let (_, m, _old) = dial_agent_pk(a, &tok, "old", "u-bbbbbbbbbbbbbbbb", "").await;
+    assert!(m.is_none(), "{m:?}");
+    let (_, m, _bad) = dial_agent_pk(a, &tok, "bad", "u-cccccccccccccccc", "not-a-key").await;
+    assert!(m.is_none(), "{m:?}");
+
+    // 全局令牌接入的设备：另一把密钥签发，本域不认可
+    let pkg = new_pk();
+    let (_, m, _g) = dial_agent_pk(a, "global-token", "gpc", "u-dddddddddddddddd", &pkg).await;
+    let (cl, gtrust) = check_cert(&m.unwrap(), &pkg);
+    assert_eq!(cl.dom, "");
+    assert_ne!(gtrust, trust);
+
+    // 同一设备换了密钥：旧公钥被吊销，新证书照发
+    drop(ws);
+    let pk2 = new_pk();
+    let (id2, m, ws) = dial_agent_pk(a, &tok, "pc1", "u-aaaaaaaaaaaaaaaa", &pk2).await;
+    assert_eq!(id2, id);
+    let m = m.unwrap();
+    check_cert(&m, &pk2);
+    assert_eq!(m["revoked"], serde_json::json!([pk1]));
+
+    // 移除设备：它的公钥也进吊销列表，同域其他设备下次拿证书时看到
+    drop(ws);
+    for _ in 0..100 {
+        let (code, _) = owner.post(a, "/api/devices/remove", serde_json::json!({"id": id})).await;
+        if code == 200 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let pk3 = new_pk();
+    let (_, m, _ws3) = dial_agent_pk(a, &tok, "pc3", "u-eeeeeeeeeeeeeeee", &pk3).await;
+    let m = m.unwrap();
+    check_cert(&m, &pk3);
+    let mut rv: Vec<String> = serde_json::from_value(m["revoked"].clone()).unwrap();
+    rv.sort();
+    let mut want = vec![pk1, pk2];
+    want.sort();
+    assert_eq!(rv, want);
 }
 
 /// 带 Cookie 打开查看端 WebSocket，返回第一条消息（session_info 或 error）。
@@ -632,6 +720,7 @@ async fn env_node(name: &str, peers: &[SocketAddr]) -> Env {
         cfg,
     });
     app.cluster.as_ref().unwrap().start(&app);
+    install_cert_hook(&app);
     let svc = router(app.clone()).into_make_service_with_connect_info::<tls::Peer>();
     tokio::spawn(async move { axum::serve(l, svc).await.unwrap() });
     Env { addr, app }
@@ -665,10 +754,22 @@ async fn cluster_cross_node_view() {
     let (_, info) = owner.get(a.addr, "/api/domain").await;
     let tok = info["enroll_token"].as_str().unwrap().to_string();
     assert_eq!(dial_agent(c.addr, "wrong", "x").await.0, 401);
-    let url = format!("ws://{}/ws/agent?token={tok}&id=pc1&name=pc1&os=linux&desktop=0&shell=1&uid=u-1234567890abcdef", c.addr);
+    let pk = new_pk();
+    let url = format!("ws://{}/ws/agent?token={tok}&id=pc1&name=pc1&os=linux&desktop=0&shell=1&uid=u-1234567890abcdef&pk={pk}", c.addr);
     let (mut agent, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     let hello: serde_json::Value = serde_json::from_str(agent.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
     assert_eq!(hello["type"], "hello");
+    // 设备证书由域所在节点 A 代签（C 没有该域的密钥）
+    let m: serde_json::Value = serde_json::from_str(agent.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    let (cl, trust) = check_cert(&m, &pk);
+    assert_eq!(cl.dom, "acme");
+    assert_eq!(Some(trust[0].clone()), a.app.hub.certs.public("acme"));
+    assert_eq!(c.app.hub.certs.public("acme"), None);
+    // 全局设备：各节点用集群密钥派生的同一把密钥签发
+    let (pa, pb) = (new_pk(), new_pk());
+    let (_, ma, _ga) = dial_agent_pk(a.addr, "global-token", "ga", "u-1111111111111111", &pa).await;
+    let (_, mb, _gb) = dial_agent_pk(b.addr, "global-token", "gb", "u-2222222222222222", &pb).await;
+    assert_eq!(check_cert(&ma.unwrap(), &pa).1, check_cert(&mb.unwrap(), &pb).1);
     let id = hello["device_id"].as_str().unwrap().to_string();
     let nodes = hello["nodes"].as_array().expect("多服务器时 hello 带上节点地址");
     assert_eq!(nodes.len(), 3, "{hello}");
@@ -748,6 +849,7 @@ async fn env_plain_node(dir: &std::path::Path) -> Env {
         cfg,
     });
     app.cluster.as_ref().unwrap().start(&app);
+    install_cert_hook(&app);
     let svc = router(app.clone()).into_make_service_with_connect_info::<tls::Peer>();
     tokio::spawn(async move { axum::serve(l, svc).await.unwrap() });
     Env { addr, app }

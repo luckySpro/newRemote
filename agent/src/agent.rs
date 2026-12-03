@@ -3,7 +3,7 @@
 
 use crate::stats::{self, Local, StreamStats};
 use crate::notify::{self, Access};
-use crate::{capture, clipboard, desktop, files, input, service, shell, status, webrtc};
+use crate::{capture, cert, clipboard, desktop, files, input, service, shell, status, webrtc};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -107,6 +107,33 @@ struct DeviceState {
     /// 多服务器：服务器下发的其他节点地址，按配置的 --server 分开保存（换了服务器不会用到旧集群的节点）
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     nodes: std::collections::BTreeMap<String, Vec<String>>,
+    /// 设备私钥种子（Ed25519，base64url）：公钥随连接上报，服务器为它签发设备证书，设备直连时用来证明身份
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    key: String,
+    /// 服务器签发的最新设备证书（旧版服务器不发）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cert: Option<CertState>,
+}
+
+/// 设备证书与本域的信任信息（签发者公钥、吊销列表）。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+struct CertState {
+    cert: cert::Cert,
+    #[serde(default)]
+    trust: Vec<String>,
+    #[serde(default)]
+    revoked: Vec<String>,
+}
+
+impl CertState {
+    /// 本机状态页显示的证书信息。
+    fn view(&self) -> Option<serde_json::Value> {
+        let c = cert::claims(&self.cert)?;
+        Some(serde_json::json!({
+            "fp": cert::fingerprint(&c.pk), "issuer": cert::fingerprint(&c.iss),
+            "domain": c.dom, "exp": c.exp, "revoked": self.revoked.len(),
+        }))
+    }
 }
 
 impl DeviceState {
@@ -121,7 +148,17 @@ impl DeviceState {
             st.uid = b.iter().map(|x| format!("{x:02x}")).collect();
             st.save(path);
         }
+        if cert::signing_key(&st.key).is_none() {
+            st.key = cert::new_seed();
+            st.cert = None;
+            st.save(path);
+        }
         st
+    }
+
+    /// 设备公钥（base64url）。
+    fn public(&self) -> String {
+        cert::signing_key(&self.key).map(|k| cert::public_of(&k)).unwrap_or_default()
     }
 
     fn save(&self, path: &std::path::Path) {
@@ -143,6 +180,12 @@ impl DeviceState {
             eprintln!("保存设备身份 {} 失败：{e}（每次启动会被当作新设备）", path.display());
         }
     }
+}
+
+fn str_list(v: &serde_json::Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str()).filter(|x| x.len() <= 64).take(4096).map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 /// 可连接的服务器：--server 写的（逗号分隔，按顺序）+ 服务器下发的其他节点。
@@ -349,9 +392,10 @@ fn sanitize_view(v: &serde_json::Value) -> serde_json::Value {
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// 连接一台服务器的 /ws/agent。
-async fn connect(cfg: &Config, srv: &str, hint: &str, uid: &str) -> anyhow::Result<Ws> {
+async fn connect(cfg: &Config, srv: &str, hint: &str, dev: &DeviceState) -> anyhow::Result<Ws> {
+    // pk：设备公钥，新版服务器据此签发设备证书（旧版服务器忽略）
     let url = format!(
-        "{}/ws/agent?token={}&id={}&name={}&os={}&arch={}&desktop={}&shell=1&ver={}&osver={}&uid={}&num={}",
+        "{}/ws/agent?token={}&id={}&name={}&os={}&arch={}&desktop={}&shell=1&ver={}&osver={}&uid={}&num={}&pk={}",
         srv.trim_end_matches('/'),
         enc(&cfg.token),
         enc(&cfg.id),
@@ -361,8 +405,9 @@ async fn connect(cfg: &Config, srv: &str, hint: &str, uid: &str) -> anyhow::Resu
         cfg.desktop as u8,
         env!("CARGO_PKG_VERSION"),
         enc(&cfg.os_version),
-        enc(uid),
-        enc(hint)
+        enc(&dev.uid),
+        enc(hint),
+        enc(&dev.public())
     );
     Ok(tokio_tungstenite::connect_async(url).await?.0)
 }
@@ -418,7 +463,7 @@ async fn session(
                 let v: serde_json::Value = match serde_json::from_str(&txt) { Ok(v) => v, Err(_) => continue };
                 // 控制类消息（画面、键鼠、终端、剪贴板）先过被控策略
                 let t = v["type"].as_str().unwrap_or("");
-                if !approved && !matches!(t, "" | "hello" | "stop" | "latency_probe" | "view_stats" | "viewer_join" | "viewer_leave") {
+                if !approved && !matches!(t, "" | "hello" | "cert" | "stop" | "latency_probe" | "view_stats" | "viewer_join" | "viewer_leave") {
                     if cfg.access == Access::Deny {
                         if let Err(e) = sink.send(kick("该设备已禁止远程控制")).await { break Err(e.into()); }
                     } else if !pending {
@@ -516,6 +561,24 @@ async fn session(
                     Some("start" | "webrtc_offer") if !cfg.desktop => {
                         let msg = serde_json::json!({"type": "webrtc_error", "sid": v["sid"], "msg": "该设备没有可用桌面（仅支持远程 Shell）"});
                         if let Err(e) = sink.send(Message::Text(msg.to_string())).await { break Err(e.into()); }
+                    }
+                    // 设备证书（新版服务器，连上后与每天各一次）：确认是给本机公钥签的、签发者可信，再保存
+                    Some("cert") => {
+                        let st = CertState {
+                            cert: serde_json::from_value(v["cert"].clone()).unwrap_or_default(),
+                            trust: str_list(&v["trust"]),
+                            revoked: str_list(&v["revoked"]),
+                        };
+                        match cert::verify(&st.cert, &st.trust, cert::now()) {
+                            Ok(c) if c.pk == dev.public() => {
+                                if dev.cert.is_none() { println!("已获得设备证书（指纹 {}）", cert::fingerprint(&c.pk)); }
+                                local.lock().unwrap().cert = st.view();
+                                dev.cert = Some(st);
+                                dev.save(state_path);
+                            }
+                            Ok(_) => eprintln!("服务器下发的设备证书不是本机公钥的，已忽略"),
+                            Err(e) => eprintln!("服务器下发的设备证书无效：{e}"),
+                        }
                     }
                     Some("hello") => {
                         // 服务端告知 STUN 端口；主机名取自 --server
@@ -808,6 +871,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
         server: cfg.server.clone(),
         // 连上服务器前先显示上次分配的数字 ID
         id: id_hint(&dev, "", &candidates(&cfg.server, &dev)),
+        cert: dev.cert.as_ref().and_then(CertState::view),
         host: cfg.id.clone(),
         name: cfg.name.clone(),
         desktop: cfg.desktop,
@@ -859,7 +923,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
         let mut conn = None;
         for srv in &cands {
             let hint = id_hint(&dev, srv, &cands);
-            match connect(&cfg, srv, &hint, &dev.uid).await {
+            match connect(&cfg, srv, &hint, &dev).await {
                 Ok(ws) => {
                     conn = Some((srv.clone(), ws));
                     break;

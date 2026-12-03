@@ -60,3 +60,4 @@ rdesk-agent server -agent-token 令牌 -admin-pass 密码 -public-ip 本机公�
 | `open{bid,dev,user,ip}` / `msg{bid,m}` / `close{bid}` | 跨节点查看会话，bid 由浏览器所在节点分配，m 为原样转发的查看端/Agent 消息 |
 | 二进制帧 | 8 字节大端 bid + JPEG（设备所在节点 → 浏览器所在节点） |
 | `tok{q,token}` → `tokr{q,domain}` | 核验 Agent 注册令牌 |
+| `sign{q,dom,id,pk}` → `signr{q,bundle}` | 请域所在节点代签设备证书（见 docs/device-certs.md） |

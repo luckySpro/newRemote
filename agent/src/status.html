@@ -211,7 +211,9 @@ function render(d) {
   const conn = row('服务器', d.online ? `<span class="mono">${esc(d.server)}</span><span class="st"><i></i>已连接 ${dur(d.online_secs)}</span>`
       : `<span class="err">未连接${d.last_error ? '：' + esc(d.last_error) : ''}</span>`)
     + row('机器名', esc(d.name || d.host || '—'))
-    + row('被控策略', ACCESS[d.access] || '—', desk ? '在“设置 › 服务器”里修改' : '启动参数 --access auto|ask|deny');
+    + row('被控策略', ACCESS[d.access] || '—', desk ? '在“设置 › 服务器”里修改' : '启动参数 --access auto|ask|deny')
+    + row('设备证书', d.cert ? `<span class="mono">${esc(d.cert.fp)}</span>${d.cert.exp * 1000 < Date.now() ? '<span class="err">（已过期）</span>' : ''}`
+        : na('服务器尚未签发'), d.cert ? `由${d.cert.domain ? '域 ' + esc(d.cert.domain) : '服务器'}签发（签发者 ${esc(d.cert.issuer)}），${new Date(d.cert.exp * 1000).toLocaleDateString()} 前有效，在线时每天自动更新。同域设备之间直连时用它互相确认身份` : '旧版服务器不签发设备证书，不影响远程控制');
   const caps = row('远程桌面', d.desktop ? yes('可用') : '不可用（仅远程终端）')
     + (d.desktop ? row('键鼠控制', d.input_ok ? yes('可用') : `<span class="err">不可用${d.input_error ? '：' + esc(d.input_error) : ''}</span>${perm ? permBtn('accessibility', '打开“辅助功能”设置') : ''}`,
         perm ? '点按钮后在列表里打开 rdesk 的开关，授权后自动生效。若列表里已有 rdesk 但仍不可用（升级后常见），先用“−”删掉它再点按钮重新添加' : '') : '')
