@@ -135,7 +135,7 @@ pub fn save(s: &Settings) -> Result<()> {
 /// 构建时可用环境变量 RDESK_DEFAULT_SERVER 改成自己的服务器（多台用逗号分隔）。
 pub const DEFAULT_SERVER: &str = match option_env!("RDESK_DEFAULT_SERVER") {
     Some(s) => s,
-    None => "ws://3.237.198.41:8080",
+    None => "ws://r.xtox.net:8080",
 };
 
 /// 解析用户输入的加入码或加入链接（http(s)://主机[:端口]/join/K7QM-48TZ）。
