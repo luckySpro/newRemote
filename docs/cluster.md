@@ -29,11 +29,11 @@
 
 ```bash
 # 现有云端（主节点）：加上集群参数即可，已有参数不变
-rdesk-agent server ... -cluster-key 集群密钥 -node-url ws://3.237.198.41:8080 -node-name 美东
+rdesk-agent server ... -cluster-key 集群密钥 -node-url ws://r.xtox.net:8080 -node-name 美东
 
 # 新节点（例如亚洲一台有公网 IP 的机器）
 rdesk-agent server -agent-token 令牌 -admin-pass 密码 -public-ip 本机公网IP \
-  -cluster-key 集群密钥 -node-url ws://本机公网IP:8080 -node-name 亚洲 -peers ws://3.237.198.41:8080
+  -cluster-key 集群密钥 -node-url ws://本机公网IP:8080 -node-name 亚洲 -peers ws://r.xtox.net:8080
 ```
 
 防火墙：节点之间互通 TCP 8080（或 HTTPS 端口），每个节点照常放行 UDP 3478 与中继端口。

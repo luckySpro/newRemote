@@ -62,7 +62,7 @@ docs/rust-server/  服务端 Rust 化的计划、决策、进度
 - Agent 连接：`/ws/agent?token&id&name&os&arch&desktop=0|1&shell=1&ver&osver&uid&num`；服务端回 `hello{stun_port,device_id}`。token 为全局 `-agent-token`（不属于任何域）或域设备注册令牌 `d.<域>.<密钥>`（归入该域）
 - 设备加入码（域管理员在后台“域”页生成，8 位如 K7QM-48TZ，有效期/次数/作废，只存 SHA-256，存于 domains.json 的 `join_codes`）：客户端连 `/ws/join?code=`，
   有效则升级并发一条 `joined{domain,name,token}`（token 即域设备注册令牌）后关闭，无效 401、失败过多 429；加入链接 `http(s)://服务器/join/<码>`（浏览器打开是说明页，客户端解析出服务器+码）。
-  桌面版本机页 `POST /join{code,server}` 兑换并保存；命令行 `rdesk-agent install|run --join 码或链接`（install 把服务参数改写成 --server/--token，重启不重复消耗）；客户端内置默认服务器（编译期 `RDESK_DEFAULT_SERVER`，现为 ws://3.237.198.41:8080）
+  桌面版本机页 `POST /join{code,server}` 兑换并保存；命令行 `rdesk-agent install|run --join 码或链接`（install 把服务参数改写成 --server/--token，重启不重复消耗）；客户端内置默认服务器（编译期 `RDESK_DEFAULT_SERVER`，现为 ws://r.xtox.net:8080，云端 3.237.198.41）
 - 设备加入申请（没有加入码时）：`/ws/apply?domain&name&host&os` → `pending{rid,secret}`（域不存在 404，同 IP 新申请过多 429）；`/ws/apply?domain&rid&secret` 续等，
   管理员 `POST /api/domain/requests/approve|reject{id}` 后发 `joined{domain,name,token}` 或 `rejected`；存于 domains.json 的 `join_requests`（7 天过期，结果取走即删）。
   桌面版本机页 `POST /apply{domain,server}` / `{cancel:true}`，desktop.json 的 `apply` 记着申请，后台任务（desktop::apply_worker）断线重连续等，批准后自动保存令牌并重连
