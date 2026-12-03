@@ -412,6 +412,7 @@
       <a href="#overview" data-page="overview"><svg><use href="#i-home"/></svg><span>概览</span></a>
       <a href="#clients" data-page="clients"><svg><use href="#i-dl"/></svg><span>客户端</span></a>
       <a href="#domain" data-page="domain" id="domainBtn" hidden><svg><use href="#i-users"/></svg><span id="domainLbl">域管理</span></a>
+      <a href="#cluster" data-page="cluster" id="clusterBtn" hidden><svg><use href="#i-server"/></svg><span>集群</span></a>
       <a href="#account" data-page="account"><svg><use href="#i-user"/></svg><span>账号</span></a>
     </nav>
     <div class="side-foot">
@@ -474,6 +475,30 @@
     </section>
 
     <section id="pgDomain" hidden><div id="panelBox"></div></section>
+
+    <section id="pgCluster" hidden>
+      <div class="page-head"><div><h1>集群</h1><p>多台服务器组成集群：设备连哪台都可以，在任一台后台都能看到并控制所有设备。不启用时本服务器单独工作。</p></div><div class="meta" id="clState"></div></div>
+      <div class="card sec"><h2>本节点</h2>
+        <div class="muted">节点地址是客户端和其他服务器连接本机用的地址，会下发给客户端作为备用服务器。集群密钥所有节点必须相同，只给自己的服务器。</div>
+        <dl class="kv" style="grid-template-columns:110px minmax(0,1fr)">
+          <dt>节点名</dt><dd><input class="ipt" id="clName" placeholder="例如 美东" style="width:100%;max-width:420px"></dd>
+          <dt>节点地址</dt><dd><input class="ipt" id="clUrl" placeholder="例如 ws://1.2.3.4:8080 或 https://rdesk.example.com" style="width:100%;max-width:420px"></dd>
+          <dt>集群密钥</dt><dd><div class="row" style="margin:0"><input class="ipt" id="clKey" type="password" placeholder="启用时留空自动生成" autocomplete="off" style="flex:1;max-width:420px"><button class="btn sm" id="clKeyShow" type="button">显示</button><button class="btn sm" id="clKeyCopy" type="button">复制</button></div></dd>
+        </dl>
+        <div class="row"><button class="btn pri" id="clSave">启用集群</button><button class="btn danger" id="clOff" hidden>停用集群</button><span class="muted" id="clTip"></span></div>
+      </div>
+      <div class="card sec" id="clPeersCard"><h2>节点</h2>
+        <div class="muted">至少添加一台其他服务器作为种子节点，其余节点会自动互相连上。</div>
+        <div class="tbl-wrap"><table id="clPeers"></table></div>
+        <div class="row"><input class="ipt" id="clPeerUrl" placeholder="其他节点地址，例如 ws://5.6.7.8:8080" style="flex:1;max-width:420px"><button class="btn" id="clPeerAdd">添加节点</button></div>
+      </div>
+      <div class="card sec" id="clJoinCard"><h2>部署新节点</h2>
+        <div class="muted">在一台有公网 IP 的机器上下载服务端，运行下面的命令（替换中文部分），它会自动加入本集群；云防火墙放行 TCP 8080、UDP 3478、UDP 49160-49200。</div>
+        <code id="clJoinCmd"></code>
+        <div class="row"><button class="btn sm pri" id="clJoinCopy"><svg><use href="#i-copy"/></svg>复制命令</button></div>
+        <div class="muted" style="margin-top:10px">客户端可以写多台服务器（逗号分隔），自动选最快的一台、断线换下一台；只写一台也行，连上后会自动记下集群里的其他节点。</div>
+      </div>
+    </section>
 
     <section id="pgAccount" hidden>
       <div class="page-head"><div><h1>账号</h1><p>当前登录信息、用户名与密码</p></div></div>
@@ -640,17 +665,18 @@ function renderInsp(d) {
 }
 
 // ===== 页面切换（#devices / #domain） =====
-const PAGES = ['devices', 'overview', 'clients', 'domain', 'account'];
+const PAGES = ['devices', 'overview', 'clients', 'domain', 'cluster', 'account'];
 let page = 'devices';
 function route() {
   let pg = location.hash.slice(1);
-  if (!PAGES.includes(pg) || (pg === 'domain' && $('#domainBtn').hidden)) pg = 'devices';
+  if (!PAGES.includes(pg) || (pg === 'domain' && $('#domainBtn').hidden) || (pg === 'cluster' && $('#clusterBtn').hidden)) pg = 'devices';
   page = pg;
   for (const x of PAGES) $('#pg' + x[0].toUpperCase() + x.slice(1)).hidden = x !== pg;
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.dataset.page === pg));
   if (pg === 'domain') openPanel(); else lastInvite = null;
   if (pg === 'clients') loadEnroll();
   if (pg === 'account') renderAccount();
+  if (pg === 'cluster') loadCluster(true);
   render();
 }
 window.addEventListener('hashchange', route);
@@ -696,6 +722,7 @@ function render() {
       `<span class="tag ${d.online ? 'on' : ''}">${d.online ? '在线' : '离线'}</span>`,
       `<span class="tag">${esc(OS[d.os] || d.os || '未知')}${d.arch ? ' · ' + esc(d.arch) : ''}</span>`,
       me.role === 'system' && d.domain ? `<span class="tag dom">${esc(d.domain)}</span>` : '',
+      d.node ? `<span class="tag" title="设备连在集群里的其他服务器上">节点 ${esc(d.node)}</span>` : '',
       d.viewers ? `<span class="tag view">${d.viewers} 人查看</span>` : '',
       d.online && !d.desktop ? '<span class="tag warn">无桌面</span>' : '',
       isOld(d.version) ? `<span class="tag old" title="服务器版本 ${esc(srv.version)}">待升级</span>` : '',
@@ -1593,6 +1620,7 @@ async function loadMe() {
   $('#scope').textContent = me.role === 'system' ? '服务器上的全部设备（含各个域）' : `域「${me.domain_name || me.domain}」中的设备`;
   $('#domainBtn').hidden = false;
   $('#domainLbl').textContent = me.role === 'system' ? '所有域' : '域管理';
+  $('#clusterBtn').hidden = me.role !== 'system';
 }
 const fmt = t => new Date(t).toLocaleString();
 const agentServer = () => (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
@@ -1675,6 +1703,60 @@ ${esc(joinLink)}</code><button class="btn sm" data-a="copyinv">${icon('copy')}�
   }));
   box.querySelectorAll('[data-role]').forEach(sel => sel.onchange = act(async () => { await api('/api/domain/members/role', { username: sel.dataset.role, role: sel.value }); openPanel(); }));
 }
+
+// ---------- 集群（仅系统管理员） ----------
+let cl = null;
+async function loadCluster(fill) {
+  try { cl = await api('/api/cluster'); } catch (e) { $('#clTip').textContent = e.message; return; }
+  renderCluster(fill);
+}
+function renderCluster(fill) {
+  if (!cl) return;
+  const on = cl.enabled, peers = cl.peers || [];
+  const up = peers.filter(p => p.connected).length;
+  $('#clState').innerHTML = on ? `<span style="color:var(--ok)">● 已启用</span><span>${up} 个节点已连接</span>` : '<span>未启用</span>';
+  // 正在编辑时不覆盖输入框
+  if (fill) {
+    $('#clName').value = cl.name || '';
+    $('#clUrl').value = cl.url || '';
+    $('#clKey').value = cl.key || '';
+    if (!cl.url) $('#clUrl').placeholder = '例如 ' + agentServer();
+  }
+  $('#clSave').textContent = on ? '保存' : '启用集群';
+  $('#clOff').hidden = !on;
+  $('#clTip').textContent = on ? (cl.url ? '' : '建议填写节点地址：客户端和其他节点要用它连接本机') : '启用后，本服务器上已有的设备和客户端照常工作';
+  $('#clPeersCard').hidden = $('#clJoinCard').hidden = !on;
+  const src = p => p.configured ? '手动添加' : (p.url ? '自动发现' : '对方连入');
+  $('#clPeers').innerHTML = `<tr><th>节点</th><th>地址</th><th>状态</th><th>在线设备</th><th>来源</th><th></th></tr>` + (peers.map(p => `<tr>
+    <td><b>${esc(p.name || '—')}</b></td><td class="muted">${esc(p.url || '（未设置地址）')}</td>
+    <td>${p.connected ? '<span class="tag on">已连接</span>' : `<span class="tag warn">未连接</span>${p.error ? ` <span class="muted">${esc(p.error)}</span>` : ''}`}</td>
+    <td>${p.connected ? p.devices : '—'}</td><td class="muted">${src(p)}</td>
+    <td style="text-align:right">${p.configured ? `<button class="btn sm danger" data-cl-rm="${esc(p.url)}">移除</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">还没有其他节点</td></tr>');
+  $('#clPeers').querySelectorAll('[data-cl-rm]').forEach(b => b.onclick = async () => {
+    if (!confirm(`移除节点 ${b.dataset.clRm}？本机不再主动连接它（对方如果也添加了本机，仍会连进来；要彻底踢出请更换集群密钥）。`)) return;
+    try { cl = await api('/api/cluster/peers/remove', { url: b.dataset.clRm }); renderCluster(); refresh(); } catch (e) { alert(e.message); }
+  });
+  const self = cl.url || agentServer();
+  $('#clJoinCmd').textContent = `rdesk-agent server -admin-pass 后台密码 -public-ip 本机公网IP -agent-token ${srv.agent_token || '全局令牌（可留空）'} -cluster-key ${cl.key} -node-name 节点名 -node-url ws://本机公网IP:8080 -peers ${self}`;
+}
+$('#clKeyShow').onclick = () => { const k = $('#clKey'); k.type = k.type === 'password' ? 'text' : 'password'; $('#clKeyShow').textContent = k.type === 'password' ? '显示' : '隐藏'; };
+$('#clKeyCopy').onclick = () => { navigator.clipboard?.writeText($('#clKey').value); hint('已复制集群密钥'); };
+$('#clJoinCopy').onclick = () => { navigator.clipboard?.writeText($('#clJoinCmd').textContent); hint('已复制命令'); };
+$('#clSave').onclick = async () => {
+  const body = { enabled: true, key: $('#clKey').value.trim(), name: $('#clName').value.trim(), url: $('#clUrl').value.trim() };
+  if (cl?.enabled && cl.key && body.key !== cl.key && !confirm('更换集群密钥后，其他节点要改成同样的密钥才能重新连上，确定？')) return;
+  try { cl = await api('/api/cluster', body); renderCluster(true); hint(body.key || cl.enabled ? '已保存' : '已启用'); } catch (e) { alert(e.message); }
+};
+$('#clOff').onclick = async () => {
+  if (!confirm('停用集群？本机将断开与其他节点的连接，其他节点上的设备不再显示。本机设备不受影响。')) return;
+  try { cl = await api('/api/cluster', { enabled: false, name: $('#clName').value.trim(), url: $('#clUrl').value.trim() }); renderCluster(true); refresh(); } catch (e) { alert(e.message); }
+};
+$('#clPeerAdd').onclick = async () => {
+  const url = $('#clPeerUrl').value.trim();
+  if (!url) return;
+  try { cl = await api('/api/cluster/peers', { url }); $('#clPeerUrl').value = ''; renderCluster(); } catch (e) { alert(e.message); }
+};
+setInterval(() => { if (page === 'cluster' && $('#session').hidden) loadCluster(false); }, 3000);
 
 async function loadSrv() { try { srv = await api('/api/server'); } catch {} }
 Promise.all([loadMe(), loadSrv()]).then(() => { route(); return refresh(); });

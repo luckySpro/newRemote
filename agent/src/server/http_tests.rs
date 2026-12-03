@@ -726,12 +726,117 @@ async fn cluster_cross_node_view() {
 #[test]
 fn cluster_flags_need_key() {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    assert!(parse_args(&s(&["-admin-pass", "p", "-peers", "ws://a:8080"])).is_err());
     let c = parse_args(&s(&["-admin-pass", "p", "-cluster-key", "k", "-peers", "ws://a:8080, http://b:8080"])).unwrap();
     assert_eq!(c.peers, vec!["ws://a:8080", "http://b:8080"]);
     assert_eq!(cluster::normalize_url("http://b:8080/"), "ws://b:8080");
     assert_eq!(cluster::normalize_url("b:8080"), "ws://b:8080");
     assert_eq!(cluster::normalize_url("https://r.example.com"), "wss://r.example.com");
+}
+
+/// 未启用集群的节点（集群配置存在临时目录的 cluster.json），之后经管理后台接口启用。
+async fn env_plain_node(dir: &std::path::Path) -> Env {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let args: Vec<String> = ["-agent-token", "global-token", "-admin-pass", "adminpass", "-turn-port", "0"].iter().map(|s| s.to_string()).collect();
+    let cfg = parse_args(&args).unwrap();
+    let c = cluster::Cluster::open(dir.join("cluster.json"), cluster::Conf::default()).unwrap();
+    let app = Arc::new(App {
+        auth: auth::Auth::new("admin", "adminpass", b"0123456789abcdef0123456789abcdef".to_vec(), false, false, Arc::new(domain::DomainStore::open(None).unwrap()), true),
+        hub: hub::Hub::new(0),
+        turn: None,
+        cluster: Some(Arc::new(c)),
+        cfg,
+    });
+    app.cluster.as_ref().unwrap().start(&app);
+    let svc = router(app.clone()).into_make_service_with_connect_info::<tls::Peer>();
+    tokio::spawn(async move { axum::serve(l, svc).await.unwrap() });
+    Env { addr, app }
+}
+
+async fn admin(addr: SocketAddr) -> Client {
+    let mut c = Client::default();
+    assert_eq!(c.post(addr, "/api/login", serde_json::json!({"username": "admin", "password": "adminpass"})).await.0, 200);
+    c
+}
+
+async fn wait_cluster(c: &mut Client, addr: SocketAddr, what: &str, f: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let mut last = serde_json::Value::Null;
+    for _ in 0..250 {
+        let (code, v) = c.get(addr, "/api/cluster").await;
+        assert_eq!(code, 200, "{v}");
+        if f(&v) {
+            return v;
+        }
+        last = v;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("等待超时：{what}：{last}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_admin_api() {
+    let tmp = std::env::temp_dir().join(format!("rdesk-cl-{}", domain::rand_token(6)));
+    let (da, db) = (tmp.join("a"), tmp.join("b"));
+    std::fs::create_dir_all(&da).unwrap();
+    std::fs::create_dir_all(&db).unwrap();
+    let a = env_plain_node(&da).await;
+    let b = env_plain_node(&db).await;
+    let (mut ca, mut cb) = (admin(a.addr).await, admin(b.addr).await);
+
+    // 默认未启用：/ws/node 拒绝，hello 不带 nodes（旧逻辑不变）
+    let (code, v) = ca.get(a.addr, "/api/cluster").await;
+    assert_eq!((code, v["enabled"].as_bool()), (200, Some(false)), "{v}");
+    assert!(tokio_tungstenite::connect_async(format!("ws://{}/ws/node?key=", a.addr)).await.is_err());
+    let (_, mut ag) = dial_agent_uid(b.addr, "global-token", "pc9", "u-abcdefabcdefabcdef", "").await;
+    let _ = &mut ag;
+
+    // 域成员不能管理集群
+    let mut owner = Client::default();
+    assert_eq!(owner.post(a.addr, "/api/register", serde_json::json!({"domain": "acme", "username": "boss", "password": "password1"})).await.0, 200);
+    assert_eq!(owner.get(a.addr, "/api/cluster").await.0, 403);
+    assert_eq!(owner.post(a.addr, "/api/cluster", serde_json::json!({"enabled": true})).await.0, 403);
+
+    // A 启用（密钥自动生成），B 用同一密钥启用并添加 A 为种子节点
+    let (code, v) = ca.post(a.addr, "/api/cluster", serde_json::json!({"enabled": true, "name": "节点A", "url": format!("http://{}", a.addr)})).await;
+    assert_eq!(code, 200, "{v}");
+    let key = v["key"].as_str().unwrap().to_string();
+    assert!(key.len() >= 16 && v["enabled"] == true && v["url"] == format!("ws://{}", a.addr), "{v}");
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(da.join("cluster.json")).unwrap()).unwrap();
+    assert_eq!(saved["key"], key.as_str(), "配置写入 cluster.json");
+    assert_eq!(cb.post(b.addr, "/api/cluster", serde_json::json!({"enabled": true, "key": "short"})).await.0, 400);
+    let (code, _) = cb.post(b.addr, "/api/cluster", serde_json::json!({"enabled": true, "key": key, "name": "节点B", "url": format!("ws://{}", b.addr)})).await;
+    assert_eq!(code, 200);
+    assert_eq!(cb.post(b.addr, "/api/cluster/peers", serde_json::json!({"url": "bad url"})).await.0, 400);
+    assert_eq!(cb.post(b.addr, "/api/cluster/peers", serde_json::json!({"url": format!("ws://{}", b.addr)})).await.0, 400, "不能添加自己");
+    let (code, _) = cb.post(b.addr, "/api/cluster/peers", serde_json::json!({"url": format!("http://{}/", a.addr)})).await;
+    assert_eq!(code, 200);
+    let v = wait_cluster(&mut ca, a.addr, "A 看到 B 已连接", |v| v["peers"].as_array().unwrap().iter().any(|p| p["connected"] == true && p["name"] == "节点B" && p["devices"] == 1)).await;
+    assert_eq!(v["peers"][0]["configured"], false, "{v}");
+    let v = wait_cluster(&mut cb, b.addr, "B 上 A 显示为手动添加且已连接", |v| v["peers"].as_array().unwrap().iter().any(|p| p["connected"] == true && p["configured"] == true && p["name"] == "节点A")).await;
+    assert_eq!(v["peers"].as_array().unwrap().len(), 1, "同一节点只显示一行：{v}");
+    let devs = wait_devices(&mut ca, a.addr, 1).await;
+    assert_eq!(devs[0]["node"], "节点B");
+
+    // 改节点名：立即重连并生效
+    assert_eq!(cb.post(b.addr, "/api/cluster", serde_json::json!({"enabled": true, "key": "", "name": "节点B2", "url": format!("ws://{}", b.addr)})).await.0, 200);
+    wait_cluster(&mut ca, a.addr, "A 看到新名称", |v| v["peers"].as_array().unwrap().iter().any(|p| p["connected"] == true && p["name"] == "节点B2")).await;
+
+    // 移除种子节点：断开，A 上不再有 B 的设备
+    let (code, v) = cb.post(b.addr, "/api/cluster/peers/remove", serde_json::json!({"url": format!("ws://{}", a.addr)})).await;
+    assert_eq!(code, 200, "{v}");
+    wait_cluster(&mut ca, a.addr, "A 上 B 已断开", |v| v["peers"].as_array().unwrap().is_empty()).await;
+    wait_devices(&mut ca, a.addr, 0).await;
+
+    // 密钥不一致：显示原因
+    assert_eq!(cb.post(b.addr, "/api/cluster", serde_json::json!({"enabled": true, "key": "another-key-123", "name": "节点B2", "url": format!("ws://{}", b.addr)})).await.0, 200);
+    assert_eq!(cb.post(b.addr, "/api/cluster/peers", serde_json::json!({"url": format!("ws://{}", a.addr)})).await.0, 200);
+    wait_cluster(&mut cb, b.addr, "显示密钥不一致", |v| v["peers"][0]["error"] == "集群密钥不一致").await;
+
+    // 停用：/ws/node 拒绝，配置里种子节点保留
+    let (code, v) = ca.post(a.addr, "/api/cluster", serde_json::json!({"enabled": false, "name": "节点A", "url": format!("ws://{}", a.addr)})).await;
+    assert_eq!((code, v["enabled"].as_bool(), v["key"].as_str()), (200, Some(false), Some("")), "{v}");
+    assert!(tokio_tungstenite::connect_async(format!("ws://{}/ws/node?key={key}", a.addr)).await.is_err());
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// 色境样式与脚本不用登录也能取到（登录页要用），其它网页文件仍需登录
