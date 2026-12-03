@@ -6,6 +6,8 @@
 //! 桌面模式（rdesk-agent desktop）另有：
 //!   GET /config.json  服务器设置（不含令牌本身）
 //!   POST /config      保存设置并重连（JSON，须带 X-Rdesk: 1）
+//!   POST /theme       只保存色境（界面配色）设置（JSON，须带 X-Rdesk: 1）
+//!   GET /theme/realms.css、/theme/realm.js  色境样式与切换脚本（与管理后台同一份）
 //!   POST /quit        退出程序（须带 X-Rdesk: 1）
 //! 只监听回环地址；端口被占用时仅提示并跳过。
 
@@ -75,6 +77,7 @@ fn config_json() -> serde_json::Value {
         "name": s.name,
         "access": if s.access.is_empty() { "auto" } else { s.access.as_str() },
         "autostart": s.autostart,
+        "theme": s.theme.normalized(),
         "config_path": crate::desktop::settings_path().to_string_lossy(),
         "log_path": crate::service::log_file().to_string_lossy(),
     })
@@ -104,6 +107,18 @@ fn save_config(body: &[u8]) -> Result<(), String> {
     crate::desktop::set_autostart(s.autostart).map_err(|e| format!("设置已保存，但开机自启设置失败：{e:#}"))?;
     Ok(())
 }
+
+/// POST /theme：只保存色境设置（不重连服务器）
+fn save_theme(body: &[u8]) -> Result<(), String> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| "请求格式错误".to_string())?;
+    let mut s = crate::desktop::load();
+    s.theme = crate::desktop::Theme::parse(&v)?;
+    crate::desktop::save(&s).map_err(|e| format!("{e:#}"))
+}
+
+/// 色境样式与切换脚本：与管理后台共用 server/web/theme/ 下的同一份文件
+const REALMS_CSS: &str = include_str!("../../server/web/theme/realms.css");
+const REALM_JS: &str = include_str!("../../server/web/theme/realm.js");
 
 pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::UnboundedSender<Ctl>, desktop: bool, open: bool) {
     if port == 0 {
@@ -187,6 +202,20 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
                         };
                         ("200 OK", "application/json", v.to_string())
                     }
+                } else if desktop && req.starts_with("POST /theme ") {
+                    if trusted {
+                        let v = match save_theme(&body) {
+                            Ok(()) => serde_json::json!({"ok": true}),
+                            Err(e) => serde_json::json!({"ok": false, "error": e}),
+                        };
+                        ("200 OK", "application/json", v.to_string())
+                    } else {
+                        forbidden()
+                    }
+                } else if path == "/theme/realms.css" {
+                    ("200 OK", "text/css; charset=utf-8", REALMS_CSS.to_string())
+                } else if path == "/theme/realm.js" {
+                    ("200 OK", "text/javascript; charset=utf-8", REALM_JS.to_string())
                 } else if desktop && req.starts_with("POST /quit ") {
                     if trusted {
                         quit = true;
@@ -334,4 +363,31 @@ fn render_text(v: &serde_json::Value) -> String {
         );
     }
     o
+}
+
+#[cfg(test)]
+mod theme_tests {
+    /// App 侧边栏随 App 打包的色境文件（app/ui/theme/）必须与管理后台、本机页用的同一份一致
+    #[test]
+    fn app_theme_files_in_sync() {
+        assert_eq!(super::REALMS_CSS, include_str!("../../app/ui/theme/realms.css"), "请把 server/web/theme/realms.css 复制到 app/ui/theme/");
+        assert_eq!(super::REALM_JS, include_str!("../../app/ui/theme/realm.js"), "请把 server/web/theme/realm.js 复制到 app/ui/theme/");
+    }
+
+    /// 八套色境都有完整的语义令牌，且与 Agent 端认识的色境名单一致
+    #[test]
+    fn realms_complete() {
+        let all: Vec<&str> = crate::desktop::REALMS_LIGHT.iter().chain(crate::desktop::REALMS_DARK.iter()).copied().collect();
+        for k in &all {
+            let sel = format!(":root[data-realm=\"{k}\"] {{");
+            let block = super::REALMS_CSS.split(&sel).nth(1).unwrap_or_else(|| panic!("缺少色境 {k}"));
+            let block = block.split('}').next().unwrap();
+            for t in ["--bg:", "--surface:", "--inset:", "--line:", "--text:", "--text-2:", "--text-3:", "--nav-bg:", "--nav-text:", "--nav-muted:",
+                "--nav-active-bg:", "--nav-active-text:", "--accent:", "--on-accent:", "--accent-soft:", "--link:", "--point:", "--seal:", "--kpi:",
+                "--ok:", "--ok-bg:", "--warn:", "--warn-bg:", "--danger:", "--danger-bg:"] {
+                assert!(block.contains(t), "色境 {k} 缺少令牌 {t}");
+            }
+            assert!(super::REALM_JS.contains(&format!("key: '{k}'")), "realm.js 缺少色境 {k}");
+        }
+    }
 }
