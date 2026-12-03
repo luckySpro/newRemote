@@ -70,7 +70,7 @@ const USAGE: &str = "用法：rdesk-agent server [参数]
   -tls-cert / -tls-key   TLS 证书与私钥（可选，RDESK_TLS_CERT / RDESK_TLS_KEY）
   -data rdesk-data/domains.json  域与成员数据文件（RDESK_DATA）
   -allow-register        允许任何人自助注册域，默认开启；-allow-register=false 关闭（RDESK_ALLOW_REGISTER=0）
-多服务器（可选，不设 -cluster-key 时与单机版完全相同）：
+多服务器（可选，不设集群密钥时与单机版完全相同；也可在管理后台“集群”页设置，保存在数据目录的 cluster.json）：
   -cluster-key 密钥      节点间共享密钥，所有节点相同（RDESK_CLUSTER_KEY）
   -peers ws://a:8080,…   种子节点，至少写一个其他节点；其余节点会自动互相得知（RDESK_PEERS）
   -node-url ws://本机:8080  本节点对外地址，下发给 Agent 作备用服务器、告诉其他节点（RDESK_NODE_URL）
@@ -148,19 +148,7 @@ pub fn parse_args(raw: &[String]) -> Result<Config, String> {
             _ => return Err(format!("未知参数 -{name}")),
         }
     }
-    if c.cluster_key.is_empty() && (!c.peers.is_empty() || !c.node_url.is_empty()) {
-        return Err("多服务器需要同时设置 -cluster-key（所有节点相同）".into());
-    }
-    if c.node_name.is_empty() {
-        c.node_name = std::env::var("HOSTNAME")
-            .ok()
-            .or_else(|| {
-                std::process::Command::new("hostname").output().ok()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            })
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "node".into());
-    }
+
     if c.admin_pass.is_empty() && !c.no_auth {
         return Err("必须设置 -admin-pass（或环境变量 RDESK_ADMIN_PASS）".into());
     }
@@ -205,6 +193,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/server", get(api_server))
         .route("/api/ice", get(api_ice))
         .route("/api/sessions", get(api_sessions))
+        .route("/api/cluster", get(api_cluster).post(api_cluster_set))
+        .route("/api/cluster/peers", post(api_cluster_peer_add))
+        .route("/api/cluster/peers/remove", post(api_cluster_peer_remove))
         .route("/api/logout", any(auth::handle_logout))
         .route("/ws/view", get(ws_view))
         .merge(domain_api::admin_routes())
@@ -316,9 +307,16 @@ pub async fn run(raw: &[String]) -> i32 {
         );
     }
     let addr = listen_addr(&cfg.addr);
-    let cluster = (!cfg.cluster_key.is_empty()).then(|| {
-        Arc::new(cluster::Cluster::new(&cfg.cluster_key, &cfg.node_name, &cfg.node_url, &cfg.peers))
-    });
+    // 集群配置与域数据放在同一目录；启动参数给出的项覆盖文件
+    let cl_path = std::path::Path::new(&cfg.data).with_file_name("cluster.json");
+    let over = cluster::Conf { key: cfg.cluster_key.clone(), name: cfg.node_name.clone(), url: cfg.node_url.clone(), peers: cfg.peers.clone() };
+    let cluster = match cluster::Cluster::open(cl_path.clone(), over) {
+        Ok(c) => Some(Arc::new(c)),
+        Err(e) => {
+            eprintln!("读取集群配置 {} 失败：{e}", cl_path.display());
+            return 1;
+        }
+    };
     let app = Arc::new(App {
         auth: auth::Auth::new(
             &cfg.admin_user,
@@ -335,7 +333,12 @@ pub async fn run(raw: &[String]) -> i32 {
         cfg,
     });
     if let Some(c) = &app.cluster {
-        println!("多服务器：节点 {}（{}），种子节点 {:?}", c.name, if c.url.is_empty() { "未设置 -node-url" } else { &c.url }, app.cfg.peers);
+        let conf = c.conf();
+        if c.enabled() {
+            println!("多服务器：节点 {}（{}），种子节点 {:?}", conf.name, if conf.url.is_empty() { "未设置 -node-url" } else { &conf.url }, conf.peers);
+        } else if !conf.peers.is_empty() || !conf.url.is_empty() {
+            println!("多服务器未启用：未设置集群密钥（-cluster-key 或管理后台“集群”页）");
+        }
         c.start(&app);
     }
     let listener = match tokio::net::TcpListener::bind(&addr).await {
@@ -489,11 +492,11 @@ async fn api_server(
     });
     if who.is_system() {
         out["agent_token"] = serde_json::json!(app.cfg.agent_token);
-        if let Some(c) = &app.cluster {
+        if let Some(c) = app.cluster.as_ref().filter(|c| c.enabled()) {
             let peers: Vec<_> = c.peer_list().into_iter()
                 .map(|(name, url, devices)| serde_json::json!({"name": name, "url": url, "devices": devices}))
                 .collect();
-            out["node"] = serde_json::json!({"name": c.name, "url": c.url, "peers": peers});
+            out["node"] = serde_json::json!({"name": c.name(), "url": c.url(), "peers": peers});
         }
     }
     Json(out)
@@ -608,6 +611,93 @@ async fn ws_view(
         }
         Err(e) => e.into_response(),
     }
+}
+
+// ---------- 集群管理（仅系统管理员） ----------
+
+fn err(code: StatusCode, msg: &str) -> Response {
+    (code, Json(serde_json::json!({"error": msg}))).into_response()
+}
+
+fn cluster_admin<'a>(app: &'a App, who: &auth::Identity) -> Result<&'a Arc<cluster::Cluster>, Response> {
+    if !who.is_system() {
+        return Err(err(StatusCode::FORBIDDEN, "只有系统管理员可以管理集群"));
+    }
+    app.cluster.as_ref().ok_or_else(|| err(StatusCode::NOT_FOUND, "本服务端不支持集群"))
+}
+
+/// 集群状态：本节点设置（含密钥，供在新节点上填写）与各节点连接状态。
+async fn api_cluster(State(app): Shared, Extension(who): Extension<auth::Identity>) -> Response {
+    let c = match cluster_admin(&app, &who) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let conf = c.conf();
+    Json(serde_json::json!({
+        "enabled": c.enabled(),
+        "key": conf.key,
+        "name": conf.name,
+        "url": conf.url,
+        "peers": c.peers_view(),
+    }))
+    .into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct ClusterSet {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    url: String,
+}
+
+/// 修改本节点集群设置：enabled=false 停用（清空密钥）；启用时密钥留空则随机生成。
+async fn api_cluster_set(State(app): Shared, Extension(who): Extension<auth::Identity>, Json(req): Json<ClusterSet>) -> Response {
+    let c = match cluster_admin(&app, &who) {
+        Ok(c) => c.clone(),
+        Err(r) => return r,
+    };
+    let key = if !req.enabled {
+        String::new()
+    } else if req.key.trim().is_empty() {
+        let old = c.conf().key;
+        if old.is_empty() { domain::rand_token(24) } else { old }
+    } else {
+        req.key
+    };
+    match c.set_conf(&app, key, req.name, req.url) {
+        Ok(()) => api_cluster(State(app), Extension(who)).await,
+        Err(e) => err(StatusCode::BAD_REQUEST, &e),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct PeerReq {
+    url: String,
+}
+
+async fn api_cluster_peer_add(State(app): Shared, Extension(who): Extension<auth::Identity>, Json(req): Json<PeerReq>) -> Response {
+    let c = match cluster_admin(&app, &who) {
+        Ok(c) => c.clone(),
+        Err(r) => return r,
+    };
+    match c.add_peer(&app, &req.url) {
+        Ok(_) => api_cluster(State(app), Extension(who)).await,
+        Err(e) => err(StatusCode::BAD_REQUEST, &e),
+    }
+}
+
+async fn api_cluster_peer_remove(State(app): Shared, Extension(who): Extension<auth::Identity>, Json(req): Json<PeerReq>) -> Response {
+    let c = match cluster_admin(&app, &who) {
+        Ok(c) => c.clone(),
+        Err(r) => return r,
+    };
+    c.remove_peer(&app, &req.url);
+    api_cluster(State(app), Extension(who)).await
 }
 
 /// 节点间连接（多服务器）：凭集群密钥接入。
