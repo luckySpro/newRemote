@@ -271,7 +271,14 @@
   #clipPanel .na { color: var(--faint); }
   #clipBtn.dot::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #f97316; margin-left: -4px; align-self: flex-start; }
   @media (max-width: 760px) { #netBtn .rt { display: none; } #netPanel { top: 52px; right: 8px; } }
+  /* ---------- rdesk 桌面 App 内：导航在 App 侧边栏，这里隐藏自己的侧边栏，配色贴近系统 ---------- */
+  .app body { background: #f5f5f7; font-size: 13px; -webkit-font-smoothing: antialiased; }
+  .app #side { display: none; }
+  .app main { padding: 30px 32px 40px; }
+  .app .page-head h1 { font-size: 22px; letter-spacing: -.2px; }
+  .app .card { border: 0; border-radius: 10px; box-shadow: 0 0 0 .5px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.04); }
 </style>
+<script>if (/ rdesk-app$/.test(navigator.userAgent)) document.documentElement.classList.add('app');</script>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute">
@@ -375,6 +382,7 @@
       <div class="card sec" id="acPw"><h2>修改密码</h2>
         <div class="row"><input class="ipt" id="pwOld" type="password" placeholder="原密码" autocomplete="current-password"><input class="ipt" id="pwNew" type="password" placeholder="新密码（≥8 位）" autocomplete="new-password"><button class="btn" id="pwSave">保存</button></div></div>
       <div class="card sec" id="acSys" hidden><h2>修改密码</h2><div class="muted">系统管理员密码由服务端启动参数 <b>-admin-pass</b>（或环境变量）设定，修改后重启服务端生效。</div></div>
+      <div class="card sec"><h2>退出登录</h2><div class="row"><span class="muted" style="flex:1">退出后需重新输入账号密码才能管理设备。</span><button class="btn danger" id="acLogout">退出登录</button></div></div>
     </section>
   </main>
 </div>
@@ -870,6 +878,7 @@ $('#close').onclick = leave;
 $('#back').onclick = leave;
 $('#fs').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('#session').requestFullscreen?.().catch(() => {});
 $('#logout').onclick = async e => { e.preventDefault(); disconnect(); await fetch('/api/logout', { method: 'POST' }); location.replace('/login.html'); };
+$('#acLogout').onclick = e => $('#logout').onclick(e);
 
 // 键鼠输入：两种画面共用，坐标归一化
 function pos(el, e) { const r = el.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }; }

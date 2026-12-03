@@ -24,7 +24,7 @@ const LOCAL: &str = "http://127.0.0.1:47800/";
 /// 本机页面据此识别自己运行在 App 里（隐藏网页里的“退出”等）
 const UA_MARK: &str = "rdesk-app";
 /// 左侧导航栏宽度（逻辑像素）
-const RAIL: f64 = 76.0;
+const RAIL: f64 = 210.0;
 /// 导航栏的动作地址（被拦截，不会真的访问）
 const ACTION_HOST: &str = "rdesk.app";
 
@@ -98,6 +98,8 @@ fn ensure_agent() {
 fn console_url() -> Option<Url> {
     let (_, body) = local_http("GET", "/config.json")?;
     let server = json_str(&body, "server")?;
+    // 可填多台服务器（逗号分隔），管理后台打开第一台
+    let server = server.split(',').next().unwrap_or("").trim().to_string();
     if server.is_empty() {
         return None;
     }
@@ -158,12 +160,22 @@ fn layout(app: &AppHandle) {
 
 /// 切换到某个页面（"local" / "console"）
 fn switch(app: &AppHandle, to: &'static str, url: Option<Url>) {
+    switch_page(app, to, url, None)
+}
+
+/// 切换页面；page 为远程管理里的子页面（devices / overview / clients / domain / account）
+fn switch_page(app: &AppHandle, to: &'static str, url: Option<Url>, page: Option<String>) {
     let app = app.clone();
     // 在独立线程里执行：可能从导航回调里调用，创建子 WebView 要等主线程
     std::thread::spawn(move || {
         if to == "console" {
             let url = match url.or_else(console_url) {
-                Some(u) => u,
+                Some(mut u) => {
+                    if let Some(p) = &page {
+                        u.set_fragment(Some(p));
+                    }
+                    u
+                }
                 None => {
                     if let Some(v) = app.get_webview("local") {
                         let _ = v.eval("alert('请先在“服务器设置”里填写服务器地址')");
@@ -175,6 +187,8 @@ fn switch(app: &AppHandle, to: &'static str, url: Option<Url>) {
                 Some(v) => {
                     if v.url().map(|u| u.origin() != url.origin()).unwrap_or(true) {
                         let _ = v.navigate(url);
+                    } else if let Some(p) = &page {
+                        let _ = v.eval(format!("location.hash = {:?}", p));
                     }
                 }
                 None => {
@@ -191,7 +205,8 @@ fn switch(app: &AppHandle, to: &'static str, url: Option<Url>) {
             let _ = v.set_focus();
         }
         if let Some(r) = app.get_webview("rail") {
-            let _ = r.eval(format!("setActive('{to}')"));
+            let id = page.as_deref().unwrap_or(to);
+            let _ = r.eval(format!("setActive({:?})", id));
         }
         show_window(&app);
     });
@@ -225,7 +240,13 @@ fn rail_action(app: &AppHandle, url: &Url) {
         "/local" => switch(app, "local", None),
         "/console" => switch(app, "console", None),
         "/quit" => quit_all(app),
-        _ => {}
+        p => {
+            if let Some(page) = p.strip_prefix("/console/") {
+                if !page.is_empty() && page.chars().all(|c| c.is_ascii_lowercase()) {
+                    switch_page(app, "console", None, Some(page.to_string()));
+                }
+            }
+        }
     }
 }
 
@@ -238,12 +259,15 @@ fn main() {
             // 开机自启时带 --hidden：只在托盘 / 菜单栏运行，不弹窗口
             let hidden = std::env::args().any(|a| a == "--hidden");
             let handle = app.handle().clone();
-            let window = WindowBuilder::new(app, "main")
+            let builder = WindowBuilder::new(app, "main")
                 .title("rdesk")
-                .inner_size(1180.0, 780.0)
-                .min_inner_size(640.0, 480.0)
-                .visible(!hidden)
-                .build()?;
+                .inner_size(1200.0, 780.0)
+                .min_inner_size(760.0, 500.0)
+                .visible(!hidden);
+            // macOS：隐藏标题栏，红绿灯按钮浮在侧边栏左上角，整体像原生程序（侧边栏顶部可拖动窗口）
+            #[cfg(target_os = "macos")]
+            let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+            let window = builder.build()?;
             let size = window.inner_size()?.to_logical::<f64>(window.scale_factor()?);
 
             let rail_handle = handle.clone();

@@ -1,7 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "窗口里加载的都是本机 rdesk-agent 页面或服务器管理后台（远程网页），不开放任何 Tauri 接口",
+  "description": "只给 App 自带的侧边栏（rail）开放拖动窗口；本机页面与服务器管理后台（远程网页）不开放任何 Tauri 接口",
   "windows": [],
-  "permissions": []
+  "webviews": ["rail"],
+  "permissions": ["core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
 }

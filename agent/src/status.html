@@ -5,60 +5,81 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>rdesk 本机状态</title>
 <style>
-  :root { --accent: #2563eb; --bg: #f3f5f9; --panel: #fff; --line: #e6e9ef; --text: #1c2333; --sub: #687083; --faint: #9aa1b0; --ok: #16a34a; --ok-soft: #e7f7ec; --bad: #dc2626; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #0f1218; --panel: #171b23; --line: #262c38; --text: #e3e7ee; --sub: #9099aa; --faint: #626b7c; --ok-soft: #12351f; } }
+  /* 风格仿系统原生设置界面：浅灰底、分组圆角列表、左标签右数值；跟随系统深浅色 */
+  :root { --accent: #0a66ff; --bg: #f5f5f7; --panel: #fff; --line: rgba(0,0,0,.08); --text: #1d1d1f; --sub: #6e6e73; --faint: #a1a1a6; --ok: #1f9d55; --ok-soft: #e3f5ea; --bad: #e0352b; --bad-soft: #fdecea; }
+  @media (prefers-color-scheme: dark) { :root { --accent: #3b8cff; --bg: #1c1c1e; --panel: #2c2c2e; --line: rgba(255,255,255,.08); --text: #f2f2f7; --sub: #98989f; --faint: #636366; --ok: #32d74b; --ok-soft: #1f3a26; --bad-soft: #3d1f1d; } }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
-  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 40px; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  .sub { color: var(--sub); margin: 0 0 18px; font-size: 13px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 14px; overflow: hidden; }
-  .did { font: 600 20px/1.2 Menlo, Consolas, monospace; letter-spacing: 1px; }
-  .card.live { border-color: var(--bad); }
-  .card .tag { background: var(--bad); color: #fff; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 10px; }
-  #kick { margin-left: auto; border: 0; background: var(--bad); color: #fff; font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 7px; cursor: pointer; }
-  #kick:disabled { opacity: .6; cursor: default; }
-  .perm { margin-left: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px; cursor: pointer; }
-  .card h2 { font-size: 14px; margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
-  dl { margin: 0; padding: 10px 16px; display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 7px 10px; border-bottom: 1px solid var(--line); }
-  dl:last-child { border-bottom: 0; }
-  dt { color: var(--sub); } dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  html { color-scheme: light dark; }
+  body { margin: 0; font: 13px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+  main { max-width: 720px; margin: 0 auto; padding: 28px 24px 40px; }
+  .app main { padding-top: 34px; }
+  h1 { font-size: 22px; font-weight: 700; margin: 0 0 2px; letter-spacing: -.2px; }
+  .sub { color: var(--sub); margin: 0 0 18px; font-size: 12px; }
+  code { font: 12px Menlo, Consolas, monospace; }
+  .card { background: var(--panel); border-radius: 10px; margin-bottom: 18px; overflow: hidden; box-shadow: 0 0 0 .5px var(--line), 0 1px 2px rgba(0,0,0,.04); }
+  .card.live { box-shadow: 0 0 0 1.5px var(--bad); }
+  .card .tag { background: var(--bad); color: #fff; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; }
+  .card h2 { font-size: 13px; font-weight: 600; margin: 0; padding: 11px 14px; border-bottom: .5px solid var(--line); display: flex; align-items: center; gap: 8px; min-height: 42px; }
+  .gt { font-size: 12px; font-weight: 600; color: var(--sub); margin: 0 0 6px 4px; }
+  /* 分组列表：每行左标签、右数值 */
+  dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); }
+  dt, dd { padding: 9px 14px; border-bottom: .5px solid var(--line); min-height: 36px; display: flex; align-items: center; }
+  dt { color: var(--text); white-space: nowrap; }
+  dd { margin: 0; justify-content: flex-end; text-align: right; color: var(--sub); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; gap: 8px; flex-wrap: wrap; }
+  dl > :nth-last-child(-n+2) { border-bottom: 0; }
   .na { color: var(--faint); }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); display: inline-block; }
+  .ok { color: var(--ok); }
+  .err { color: var(--bad); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); display: inline-block; flex-shrink: 0; }
   .dot.on { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+  /* 顶部：本机设备 ID */
+  .hero { padding: 20px 20px 18px; display: flex; align-items: center; gap: 16px; }
+  .hero .ic { width: 52px; height: 52px; border-radius: 13px; background: linear-gradient(160deg, #3b82f6, #4f46e5); display: grid; place-items: center; flex-shrink: 0; box-shadow: 0 2px 6px rgba(59,130,246,.35); }
+  .hero .ic svg { width: 28px; height: 28px; fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .hero .meta { flex: 1; min-width: 0; }
+  .hero .lbl { font-size: 12px; color: var(--sub); }
+  .did { font: 600 28px/1.15 "SF Mono", Menlo, Consolas, monospace; letter-spacing: 1px; color: var(--text); user-select: all; }
+  .hero .st { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--sub); margin-top: 4px; overflow-wrap: anywhere; }
+  .copy { flex-shrink: 0; }
+  /* 按钮（系统风格） */
+  .btn, .perm, #kick { border: 0; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 6px; cursor: pointer; text-decoration: none; box-shadow: 0 0 0 .5px rgba(0,0,0,.15), 0 1px 1px rgba(0,0,0,.06); white-space: nowrap; }
+  @media (prefers-color-scheme: dark) { .btn, .perm { background: #48484a; box-shadow: none; } }
+  .btn:active, .perm:active { filter: brightness(.95); }
+  .btn.primary, .perm { background: var(--accent); color: #fff; box-shadow: none; }
+  #kick { margin-left: auto; background: var(--bad); color: #fff; box-shadow: none; }
+  .btn:disabled, #kick:disabled { opacity: .6; cursor: default; }
   .bars { display: inline-flex; align-items: flex-end; gap: 3px; height: 16px; }
   .bars i { width: 4px; border-radius: 1px; background: var(--line); }
   .bars i:nth-child(1) { height: 5px; } .bars i:nth-child(2) { height: 9px; } .bars i:nth-child(3) { height: 12px; } .bars i:nth-child(4) { height: 16px; }
   .bars.q4 i, .bars.q3 i:nth-child(-n+3) { background: #16a34a; } .bars.q2 i:nth-child(-n+2) { background: #d97706; } .bars.q1 i:nth-child(1) { background: #dc2626; }
-  .empty { padding: 28px 16px; text-align: center; color: var(--sub); }
-  .err { color: var(--bad); }
+  .empty { padding: 22px 16px; text-align: center; color: var(--sub); }
   /* 桌面版：设置与操作 */
-  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin: -6px 0 16px; }
-  .btn { border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 7px; cursor: pointer; text-decoration: none; }
-  .btn:hover { border-color: var(--sub); }
-  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn:disabled { opacity: .6; cursor: default; }
-  form.setup { padding: 14px 16px; display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px 12px; align-items: center; }
-  form.setup label { color: var(--sub); }
-  form.setup input[type=text], form.setup input[type=password], form.setup select { width: 100%; font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--text); }
-  form.setup input:focus, form.setup select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
-  form.setup .hint { grid-column: 2; color: var(--faint); font-size: 12px; margin-top: -6px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
+  .head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .head .bar { margin: 0 0 18px; }
+  form.setup { padding: 14px; display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px 12px; align-items: center; }
+  form.setup label { color: var(--text); }
+  form.setup input[type=text], form.setup input[type=password], form.setup select { width: 100%; font: inherit; padding: 6px 9px; border: 0; border-radius: 6px; background: var(--bg); color: var(--text); box-shadow: inset 0 0 0 .5px rgba(0,0,0,.15); }
+  form.setup input:focus, form.setup select:focus { outline: 3px solid color-mix(in srgb, var(--accent) 40%, transparent); outline-offset: 0; }
+  form.setup .hint { grid-column: 2; color: var(--faint); font-size: 11px; margin-top: -4px; }
   form.setup .actions { grid-column: 2; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .welcome { padding: 14px 16px 0; color: var(--sub); }
-  .msg { font-size: 13px; } .msg.ok { color: var(--ok); }
-  @media (max-width: 520px) { form.setup { grid-template-columns: 1fr; } form.setup .hint, form.setup .actions { grid-column: 1; } }
+  .welcome { padding: 14px 14px 0; color: var(--sub); }
+  .msg { font-size: 12px; } .msg.ok { color: var(--ok); }
+  @media (max-width: 520px) { form.setup { grid-template-columns: 1fr; } form.setup .hint, form.setup .actions { grid-column: 1; } .did { font-size: 22px; } }
 </style>
 </head>
 <body>
 <main>
-  <h1 id="title">本机远程状态</h1>
-  <p class="sub" id="subtitle">rdesk 客户端在本机提供的只读页面，每秒刷新。命令行可用 <code>rdesk-agent status</code> 查看同样的内容。</p>
-  <div id="desk" hidden>
-    <div class="bar">
+  <div class="head">
+    <div><h1 id="title">本机远程状态</h1>
+    <p class="sub" id="subtitle">rdesk 客户端在本机提供的只读页面，每秒刷新。命令行可用 <code>rdesk-agent status</code> 查看同样的内容。</p></div>
+    <div class="bar" id="deskbar" hidden>
       <a class="btn" id="console" target="_blank" rel="noopener" hidden>打开管理控制台</a>
       <button class="btn" id="toggle-setup" type="button">服务器设置</button>
       <button class="btn" id="quit" type="button">退出 rdesk</button>
     </div>
+  </div>
+  <div id="desk" hidden>
     <div class="card" id="setup-card" hidden>
       <h2 id="setup-title">服务器设置</h2>
       <div class="welcome" id="welcome" hidden>欢迎使用 rdesk。填写服务器地址和设备注册令牌（在管理后台“客户端”页可以找到），这台电脑就能被远程管理。</div>
@@ -97,23 +118,33 @@ const row = (k, v, tip) => `<dt${tip ? ` title="${esc(tip)}"` : ''}>${k}</dt><dd
 const fmtId = id => /^\d{9}$/.test(id) ? `${id.slice(0, 3)} ${id.slice(3, 6)} ${id.slice(6)}` : id;
 function render(d) {
   const i = d.info || {};
-  let h = `<div class="card"><h2><span class="dot ${d.online ? 'on' : ''}"></span>${esc(d.name)}</h2><dl>
-    ${row('设备 ID', d.id ? `<b class="did">${esc(fmtId(d.id))}</b>` : '<span class="na">未分配（尚未连上服务器）</span>', '其他设备输入此 ID 即可远程连接本机')}
-    ${row('机器名', esc(d.host || '—'))}
-    ${row('服务器', esc(d.server) + (d.online ? `（已连接 ${dur(d.online_secs)}）` : `<span class="err">（未连接${d.last_error ? '：' + esc(d.last_error) : ''}）</span>`))}
-    ${row('客户端版本', 'v' + esc(i.version))}
-    ${row('客户端系统', esc(i.os_version) + ' · ' + esc(i.arch))}
-    ${row('远程桌面', d.desktop ? '可用' : '不可用（仅远程终端）')}
-    ${d.desktop ? row('键鼠控制', d.input_ok ? '可用' : `<span class="err">不可用${d.input_error ? '：' + esc(d.input_error) : ''}</span>${d.perm ? permBtn('accessibility', '打开“辅助功能”设置') : ''}`,
-        d.perm ? '点按钮后在列表里打开 rdesk 的开关，授权后自动生效。若列表里已有 rdesk 但仍不可用（升级后常见），先用“−”删掉它再点按钮重新添加' : '') : ''}
-    ${d.desktop && d.perm ? row('屏幕录制', d.perm.screen ? '已允许' : `<span class="err">未允许（对方只能看到桌面背景）</span>${permBtn('screen', '打开“屏幕录制”设置')}`,
+  const st = d.online ? `<span class="dot on"></span>已连接 ${esc(d.server)} · ${dur(d.online_secs)}`
+    : `<span class="dot"></span><span class="err">未连接${d.last_error ? '：' + esc(d.last_error) : ''}</span>`;
+  let h = `<div class="card hero">
+    <div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
+    <div class="meta"><div class="lbl">${esc(d.name)} · 本机设备 ID（对方输入此 ID 即可远程这台电脑）</div>
+      <div class="did">${d.id ? esc(fmtId(d.id)) : '<span class="na" style="font-size:18px">尚未分配</span>'}</div>
+      <div class="st">${st}</div></div>
+    ${d.id ? `<button class="btn copy" data-copy="${esc(d.id)}" type="button">复制 ID</button>` : ''}
+  </div>`;
+  const perm = d.desktop && d.perm;
+  h += `<div class="gt">远程控制</div><div class="card"><dl>
+    ${row('远程桌面', d.desktop ? '<span class="ok">可用</span>' : '不可用（仅远程终端）')}
+    ${d.desktop ? row('键鼠控制', d.input_ok ? '<span class="ok">可用</span>' : `<span class="err">不可用${d.input_error ? '：' + esc(d.input_error) : ''}</span>${perm ? permBtn('accessibility', '打开“辅助功能”设置') : ''}`,
+        perm ? '点按钮后在列表里打开 rdesk 的开关，授权后自动生效。若列表里已有 rdesk 但仍不可用（升级后常见），先用“−”删掉它再点按钮重新添加' : '') : ''}
+    ${perm ? row('屏幕录制', d.perm.screen ? '<span class="ok">已允许</span>' : `<span class="err">未允许（对方只能看到桌面背景）</span>${permBtn('screen', '打开“屏幕录制”设置')}`,
         '在列表里打开 rdesk 的开关后，需从左侧“退出”再重新打开 rdesk 才生效') : ''}
-    ${row('编码器', `${i.hw_encode ? '硬编' : '软编'}（${esc(i.encoder)}）· ${esc(i.codec)} ${esc(i.profile)}`)}
-    ${row('采集方式', esc(i.capture))}
     ${row('被控策略', { auto: '自动允许（有人连接时通知）', ask: '每次需本机确认', deny: '禁止远程控制' }[d.access] || '—', '启动参数 --access auto|ask|deny，桌面版在“服务器设置”里修改')}
   </dl></div>`;
+  h += `<div class="gt">关于本机</div><div class="card"><dl>
+    ${row('机器名', esc(d.host || '—'))}
+    ${row('系统', esc(i.os_version) + ' · ' + esc(i.arch))}
+    ${row('rdesk 版本', 'v' + esc(i.version))}
+    ${row('编码器', `${i.hw_encode ? '硬编' : '软编'}（${esc(i.encoder)}）· ${esc(i.codec)} ${esc(i.profile)}`)}
+    ${row('采集方式', esc(i.capture))}
+  </dl></div>`;
   const busy = d.viewers.length > 0 || d.streams.length > 0;
-  h += `<div class="card${busy ? ' live' : ''}"><h2>控制端（${d.viewers.length}）${busy ? '<span class="tag">正在被远程控制</span><button id="kick">断开所有控制</button>' : ''}</h2>`;
+  h += `<div class="card${busy ? ' live' : ''}"><h2>${busy ? '正在远程这台电脑' : '控制端'}（${d.viewers.length}）${busy ? '<span class="tag">正在被远程控制</span><button id="kick">断开所有控制</button>' : ''}</h2>`;
   h += d.viewers.length ? `<dl>${d.viewers.map(v => row(esc(v.user || '—'), `IP ${esc(v.ip || '—')} · 已连接 ${dur(v.secs)}`)).join('')}</dl>` : '<div class="empty">当前没有人在远程这台电脑</div>';
   h += '</div>';
   for (const s of d.streams) {
@@ -151,6 +182,11 @@ document.addEventListener('click', async e => {
     if (!r.ok) alert(r.error || '打开失败');
   } catch { alert('打开失败：Agent 可能已退出'); }
 });
+document.addEventListener('click', e => {
+  const id = e.target.dataset && e.target.dataset.copy;
+  if (!id) return;
+  navigator.clipboard?.writeText(id).then(() => { e.target.textContent = '已复制'; setTimeout(() => { e.target.textContent = '复制 ID'; }, 1500); }, () => {});
+});
 // 断开所有控制：带自定义头，Agent 据此确认是本页发起（其它网站无法跨站伪造）
 document.addEventListener('click', async e => {
   if (e.target.id !== 'kick') return;
@@ -161,14 +197,15 @@ document.addEventListener('click', async e => {
 
 // ---- 桌面版（rdesk-agent desktop）：服务器设置、管理控制台入口、退出 ----
 const inApp = / rdesk-app$/.test(navigator.userAgent);
+if (inApp) document.documentElement.classList.add('app');
 const consoleUrl = ws => ws.replace(/^wss:\/\//, 'https://').replace(/^ws:\/\//, 'http://');
 async function loadConfig() {
   let c;
   try { const r = await fetch('/config.json', { cache: 'no-store' }); if (!r.ok) return; c = await r.json(); } catch { return; }
   document.title = 'rdesk';
-  $('#title').textContent = 'rdesk';
-  $('#subtitle').textContent = inApp ? '本机状态与服务器设置。远程管理其它设备请点左侧“远程管理”；关闭窗口后 rdesk 仍在后台运行。' : '本机客户端界面：服务器设置与远程状态（每秒刷新）。关闭此页面不影响后台运行。';
-  $('#desk').hidden = false;
+  $('#title').textContent = inApp ? '本机' : 'rdesk';
+  $('#subtitle').textContent = inApp ? '这台电脑的远程状态与服务器设置。关闭窗口后 rdesk 仍在后台运行。' : '本机客户端界面：服务器设置与远程状态（每秒刷新）。关闭此页面不影响后台运行。';
+  $('#desk').hidden = false; $('#deskbar').hidden = false;
   $('#f-server').value = c.server || '';
   $('#f-token').value = '';
   $('#f-token').placeholder = c.token_set ? '已保存（留空则不修改）' : '在管理后台“客户端”页复制';

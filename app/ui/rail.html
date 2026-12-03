@@ -4,34 +4,66 @@
 <meta charset="utf-8">
 <title>rdesk</title>
 <style>
-  /* App 左侧导航：切换“本机”和“远程管理”。不调用任何 Tauri 接口：点击即导航到 https://rdesk.app/<动作>，由 App 拦截处理 */
-  :root { color-scheme: dark; }
+  /* App 侧边栏（仿系统原生侧边栏）：点击即导航到 https://rdesk.app/<动作>，由 App 拦截处理；不调用业务接口 */
+  :root { --bg: #ececee; --text: #1d1d1f; --sub: #6e6e73; --hover: rgba(0,0,0,.05); --sel: rgba(0,0,0,.09); --accent: #0a66ff; --line: rgba(0,0,0,.08); color-scheme: light dark; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #232326; --text: #e8e8ed; --sub: #8e8e93; --hover: rgba(255,255,255,.06); --sel: rgba(255,255,255,.11); --accent: #3b8cff; --line: rgba(255,255,255,.08); } }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: #0b1020; color: #9aa3b5; font: 12px/1.3 -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; user-select: none; -webkit-user-select: none; cursor: default; }
-  nav { height: 100%; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 0 12px; border-right: 1px solid #1c2336; }
-  .logo { width: 36px; height: 36px; border-radius: 10px; background: linear-gradient(#2563eb, #1d4ed8); display: grid; place-items: center; margin-bottom: 14px; }
-  a { width: 64px; padding: 9px 0 7px; border-radius: 10px; color: inherit; text-decoration: none; display: flex; flex-direction: column; align-items: center; gap: 5px; }
-  a:hover { background: #151c2e; color: #d5dbe7; }
-  a.on { background: #1e293b; color: #fff; }
-  a.on svg { stroke: #60a5fa; }
-  svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.3 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+    user-select: none; -webkit-user-select: none; cursor: default; overflow: hidden; }
+  body { display: flex; flex-direction: column; border-right: 1px solid var(--line); }
+  /* macOS：窗口标题栏隐藏，左上角是红绿灯按钮，这一条可拖动窗口 */
+  .drag { height: 12px; flex-shrink: 0; }
+  .mac .drag { height: 46px; }
+  .brand { display: flex; align-items: center; gap: 9px; padding: 4px 16px 14px; font-weight: 600; font-size: 14px; }
+  .brand i { width: 26px; height: 26px; border-radius: 7px; background: linear-gradient(160deg, #3b82f6, #4f46e5); display: grid; place-items: center; box-shadow: 0 1px 2px rgba(0,0,0,.2); }
+  .brand i svg { width: 15px; height: 15px; stroke: #fff; }
+  .group { padding: 12px 18px 4px; font-size: 11px; font-weight: 600; color: var(--sub); }
+  nav { padding: 0 10px; display: flex; flex-direction: column; gap: 1px; }
+  a { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 9px; border-radius: 6px; color: inherit; text-decoration: none; }
+  a:hover { background: var(--hover); }
+  a.on { background: var(--sel); }
+  a svg { width: 16px; height: 16px; flex-shrink: 0; stroke: var(--accent); }
+  svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
   .grow { flex: 1; }
+  .foot { padding: 8px 10px 12px; border-top: 1px solid var(--line); }
+  .foot a svg { stroke: var(--sub); }
 </style>
 </head>
 <body>
+<div class="drag" data-tauri-drag-region></div>
+<div class="brand" data-tauri-drag-region><i><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></i>rdesk</div>
 <nav>
-  <div class="logo"><svg viewBox="0 0 24 24" style="stroke:#fff"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
-  <a href="https://rdesk.app/local" id="local" class="on" title="本机状态与设置"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>本机</a>
-  <a href="https://rdesk.app/console" id="console" title="远程管理其它设备"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="13" height="9" rx="1.5"/><rect x="9" y="12" width="13" height="9" rx="1.5"/><path d="M5 15v2a2 2 0 0 0 2 2h2M19 9V7a2 2 0 0 0-2-2h-2"/></svg>远程管理</a>
-  <div class="grow"></div>
-  <a href="https://rdesk.app/quit" id="quit" title="退出 rdesk（本机将不能再被远程）"><svg viewBox="0 0 24 24"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>退出</a>
+  <a href="https://rdesk.app/local" id="local" class="on" title="本机设备 ID、状态与服务器设置"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>本机</a>
 </nav>
+<div class="group">远程管理</div>
+<nav>
+  <a href="https://rdesk.app/console/devices" id="devices"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="13" height="9" rx="1.5"/><rect x="9" y="12" width="13" height="9" rx="1.5"/></svg>设备</a>
+  <a href="https://rdesk.app/console/overview" id="overview"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>概览</a>
+  <a href="https://rdesk.app/console/clients" id="clients"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>客户端</a>
+  <a href="https://rdesk.app/console/domain" id="domain"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/></svg>域与成员</a>
+  <a href="https://rdesk.app/console/account" id="account"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>账号</a>
+</nav>
+<div class="grow" data-tauri-drag-region></div>
+<div class="foot">
+  <a href="https://rdesk.app/quit" id="quit" title="退出 rdesk（本机将不能再被远程）"><svg viewBox="0 0 24 24"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>退出 rdesk</a>
+</div>
 <script>
-  // App 调用：高亮当前页
-  document.getElementById('quit').addEventListener('click', e => {
-    if (!confirm('退出后这台电脑将不能再被远程控制，确定退出 rdesk？')) e.preventDefault();
+  if (/Mac/.test(navigator.platform)) document.documentElement.classList.add('mac');
+  const CONSOLE = ['devices', 'overview', 'clients', 'domain', 'account'];
+  let lastConsole = 'devices';
+  function mark(id) { for (const a of document.querySelectorAll('a')) a.classList.toggle('on', a.id === id); }
+  // App 调用：local / console（回到上次的远程管理页面）/ 具体页面
+  function setActive(id) {
+    if (id === 'console') id = lastConsole;
+    if (CONSOLE.includes(id)) lastConsole = id;
+    mark(id);
+  }
+  document.addEventListener('click', e => {
+    const a = e.target.closest('a');
+    if (!a) return;
+    if (a.id === 'quit') { if (!confirm('退出后这台电脑将不能再被远程控制，确定退出 rdesk？')) e.preventDefault(); return; }
+    setActive(a.id);
   });
-  function setActive(id) { for (const a of document.querySelectorAll('a')) a.classList.toggle('on', a.id === id); }
 </script>
 </body>
 </html>
