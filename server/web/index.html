@@ -123,8 +123,14 @@
   .tag.warn { background: var(--warn-soft); color: var(--warn); }
   .tag.dom { background: color-mix(in srgb, #7c5ce6 16%, var(--panel)); color: #7c5ce6; }
   .tag.lan { background: color-mix(in srgb, var(--ok) 15%, var(--panel)); color: var(--ok); font-weight: 600; }
-  .acts { display: flex; gap: 8px; }
-  .acts .btn { flex: 1; justify-content: center; }
+  .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .acts .btn { flex: 1; justify-content: center; white-space: nowrap; flex-shrink: 0; }
+  .btn.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+  .btn.warn:hover { filter: brightness(.96); }
+  #pwrMenu { position: absolute; top: 52px; right: 120px; z-index: 27; min-width: 176px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 6px; box-shadow: 0 12px 32px rgba(0,0,0,.4); display: flex; flex-direction: column; gap: 2px; }
+  #pwrMenu button { border: 0; background: transparent; color: inherit; text-align: left; padding: 8px 10px; border-radius: 7px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  #pwrMenu button:hover { background: var(--hover-bg, rgba(128,128,128,.12)); }
+  #pwrMenu button.danger { color: var(--bad); }
   .dev.off .acts { color: var(--faint); font-size: 13px; }
 
   #list.rows { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
@@ -585,6 +591,7 @@
         <div class="card sec"><h2>系统分布</h2><div class="bars" id="ovOs"></div>
           <h2 style="margin-top:20px">客户端版本</h2><div class="bars" id="ovVer"></div></div>
       </div>
+      <div class="card sec" id="auditCard" hidden><h2>安全审计日志</h2><div class="muted">记录最近的远程连接、远程唤醒（WOL）、设备管理与分组备注修改（按角色权限过滤）</div><div class="tbl-wrap"><table id="auditTbl"></table></div></div>
       <div class="card sec"><h2>服务器</h2><dl class="kv" id="ovSrv"></dl></div>
     </section>
 
@@ -672,12 +679,14 @@
     <button class="btn pri" id="reconnBtn" hidden title="重新连接">重连</button>
     <button class="btn" id="netBtn" hidden title="连接信息"><span class="sig" id="netBars"><i></i><i></i><i></i><i></i></span><span class="rt" id="netRtt">—</span></button>
     <select class="btn" id="qualSel" hidden title="画质档位">
-      <option value="balanced">均衡</option>
+      <option value="auto">智能</option>
+      <option value="balanced" selected>均衡</option>
       <option value="low">省流</option>
       <option value="high">清晰</option>
     </select>
     <select class="btn" id="dispSel" hidden title="切换显示器"></select>
     <button class="btn" id="shotBtn" hidden title="保存当前画面截图">截图</button>
+    <button class="btn" id="pwrBtn" hidden title="锁屏 / 电源控制">电源 ▾</button>
     <button class="btn" id="touchModeBtn" hidden title="切换直触 / 触控板模式"><svg><use href="#i-touch"/></svg><span class="lbl">触控板</span></button>
     <button class="btn" id="fileBtn" hidden title="文件传输"><svg><use href="#i-folder"/></svg><span class="lbl">文件</span></button>
     <button class="btn" id="clipBtn" hidden title="剪贴板、输入文字、组合键"><svg><use href="#i-clip"/></svg><span class="lbl">剪贴板</span></button>
@@ -689,6 +698,11 @@
   </div>
   <button id="barFab" type="button" hidden title="展开工具栏"><svg><use href="#i-menu"/></svg><span>工具栏</span></button>
   <input id="kin" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="position:fixed;left:-1000px;top:0;opacity:0;width:1px;height:1px">
+  <div id="pwrMenu" hidden>
+    <button type="button" data-pwr="lock">🔒 一键锁屏</button>
+    <button type="button" data-pwr="cad">⌨ 发送 Ctrl+Alt+Del</button>
+    <button type="button" data-pwr="reboot" class="danger">🔄 远程重启（需确认）</button>
+  </div>
   <div id="netPanel" hidden></div>
   <div id="filePanel" hidden>
     <div class="nh">文件传输<button class="x" id="fileX" title="关闭"><svg><use href="#i-x"/></svg></button></div>
@@ -914,7 +928,7 @@ function render() {
   const on = devices.filter(d => d.online).length;
   $('#devCount').innerHTML = `<span>共 ${devices.length} 台</span><span style="color:var(--ok)">● ${on} 在线</span>`;
   if (isApp) renderSb(on);
-  if (page === 'overview') renderOverview();
+  if (page === 'overview') { renderOverview(); renderAudit(); }
   if (page === 'clients') renderClients();
   $('#qcList').innerHTML = devices.filter(d => d.online).map(d => `<option value="${esc(fmtId(d.id))}">${esc(d.name)}</option>`).join('');
   // 分组筛选列表与自动补全
@@ -974,11 +988,12 @@ function render() {
     ].join('');
     const noteHtml = d.note ? `<div class="dev-note" title="${esc(d.note)}">${esc(d.note)}</div>` : '';
     const meta = `<div class="meta">${d.version ? `<span>v${esc(d.version)}</span>` : ''}${d.addr ? `<span>IP ${esc(d.addr)}</span>` : ''}<span>${d.online ? '上线于 ' + ago(d.online_since) : '最后在线 ' + ago(d.last_seen)}</span></div>`;
+    const wolBtn = !d.online && d.mac ? `<button class="btn sm warn" data-wol="${esc(d.id)}" title="发送局域网魔术包唤醒（MAC ${esc(d.mac)}）">⚡ 唤醒</button>` : '';
     const acts = d.online
       ? (d.desktop ? `<button class="btn pri sm" data-k="desktop">${icon('monitor')}远程桌面</button>` : '') +
         (d.shell ? `<button class="btn sm" data-k="shell">${icon('term')}终端</button>` : '') +
-        `<button class="btn sm" data-meta="${esc(d.id)}" title="设置分组与备注" style="flex:0 0 auto;padding:0 8px">备注</button>`
-      : (canManage(d) ? `<span class="spacer">设备离线</span><button class="btn sm" data-meta="${esc(d.id)}" style="flex:0 0 auto;padding:0 8px">备注</button><button class="btn sm danger" data-rm-dev="${esc(d.id)}" title="从列表移除">${icon('trash')}移除</button>` : `<span class="spacer">设备离线</span><button class="btn sm" data-meta="${esc(d.id)}" style="flex:0 0 auto;padding:0 8px">备注</button>`);
+        `<button class="btn sm" data-meta="${esc(d.id)}" title="设置分组与备注" style="flex:0 0 auto;padding:0 10px">备注</button>`
+      : `${wolBtn}<button class="btn sm" data-meta="${esc(d.id)}" style="flex:0 0 auto;padding:0 10px">备注</button>${canManage(d) ? `<button class="btn sm danger" data-rm-dev="${esc(d.id)}" style="flex:0 0 auto;padding:0 10px" title="从列表移除">${icon('trash')}移除</button>` : ''}`;
     return `<div class="dev ${d.online ? '' : 'off'}" data-id="${esc(d.id)}" data-name="${esc(d.name)}" data-domain="${esc(d.domain)}">
       <div class="dev-h"><div class="osic ${esc(d.os)}">${icon(d.os === 'linux' ? 'term' : 'monitor')}<span class="dot ${d.online ? 'on' : ''}"></span></div>
         <div class="dev-t"><div class="nm" title="${esc(d.name || d.id)}">${esc(d.name || d.id)}</div>
@@ -998,6 +1013,16 @@ function render() {
     e.stopPropagation();
     const d = devices.find(x => x.id === b.dataset.meta);
     if (d) openMetaModal(d);
+  });
+  L.querySelectorAll('[data-wol]').forEach(b => b.onclick = async e => {
+    e.stopPropagation();
+    const el = b.closest('.dev');
+    b.disabled = true;
+    try {
+      const r = await api('/api/devices/wol', { id: el.dataset.id, domain: el.dataset.domain });
+      hint(`已发送唤醒包（${r.mac || 'WOL'}）`);
+    } catch (err) { alert(err.message); }
+    b.disabled = false;
   });
   L.querySelectorAll('[data-fav]').forEach(b => b.onclick = e => { e.stopPropagation(); toggleFav(b.dataset.fav); });
   L.querySelectorAll('[data-rm-dev]').forEach(b => b.onclick = async () => {
@@ -1292,6 +1317,8 @@ function connect(id, name, kind = 'desktop', domain = '', ticket = '') {
     $('#clipBtn').hidden = false;
     $('#qualSel').hidden = false;
     $('#shotBtn').hidden = false;
+    $('#pwrBtn').hidden = false;
+    $('#pwrMenu').hidden = true;
     $('#touchModeBtn').hidden = !isTouch;
     $('#kbd').hidden = !isTouch;
     $('#vkeys').hidden = true;
@@ -1312,6 +1339,7 @@ function connect(id, name, kind = 'desktop', domain = '', ticket = '') {
       else if (m.type === 'clipboard') onRemoteClipboard(m);
       else if (m.type === 'cursor') onCursor(m);
       else if (m.type === 'displays') onDisplays(m);
+      else if (m.type === 'power_result') hint(m.msg || (m.ok ? '已执行' : '执行失败'));
       // 被控端键鼠注入不可用（如 macOS 未授予“辅助功能”权限）
       else if (m.type === 'input_unavailable') {
         const w = $('#inputWarn'); w.textContent = m.msg || '被控端无法执行键鼠操作'; w.hidden = false;
@@ -1360,7 +1388,7 @@ function connect(id, name, kind = 'desktop', domain = '', ticket = '') {
   ws.onclose = () => {
     if (ws !== sock) return;   // 已主动断开或已换到别的设备
     $('#title').textContent = (name || id) + '（已断开）';
-    $('#close').hidden = true; $('#reconnBtn').hidden = !!ticket; $('#shotBtn').hidden = true; $('#kbd').hidden = true; $('#vkeys').hidden = true; $('#qualSel').hidden = true; $('#touchModeBtn').hidden = true; $('#bar').hidden = false; $('#barFab').hidden = true; $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true; $('#fileBtn').hidden = true; $('#filePanel').hidden = true; resetFiles();
+    $('#close').hidden = true; $('#reconnBtn').hidden = !!ticket; $('#shotBtn').hidden = true; $('#pwrBtn').hidden = true; $('#pwrMenu').hidden = true; $('#kbd').hidden = true; $('#vkeys').hidden = true; $('#qualSel').hidden = true; $('#touchModeBtn').hidden = true; $('#bar').hidden = false; $('#barFab').hidden = true; $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true; $('#fileBtn').hidden = true; $('#filePanel').hidden = true; resetFiles();
     if (mode !== 'shell') { setMode(''); $('#emptyTxt').textContent = kickMsg || '连接已断开'; $('#empty').querySelector('.spin').hidden = true; }
     if (kickMsg) hint(kickMsg);
   };
@@ -1374,7 +1402,7 @@ function startDesktop() {
 function disconnect() {
   if (mode === 'webrtc' || mode === 'jpeg') wsSend({ type: 'release_all' });
   stopShell();
-  $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true; $('#fileBtn').hidden = true; $('#filePanel').hidden = true; $('#qualSel').hidden = true; $('#shotBtn').hidden = true; $('#reconnBtn').hidden = true; $('#touchModeBtn').hidden = true; $('#vkeys').hidden = true; $('#bar').hidden = false; $('#barFab').hidden = true; resetFiles();
+  $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true; $('#fileBtn').hidden = true; $('#filePanel').hidden = true; $('#qualSel').hidden = true; $('#shotBtn').hidden = true; $('#pwrBtn').hidden = true; $('#pwrMenu').hidden = true; $('#reconnBtn').hidden = true; $('#touchModeBtn').hidden = true; $('#vkeys').hidden = true; $('#bar').hidden = false; $('#barFab').hidden = true; resetFiles();
   clearTimeout(fallbackTimer);
   if (pc) { pc.close(); pc = null; }
   if (ws) { const w = ws; ws = null; w.close(); }
@@ -1540,7 +1568,22 @@ $('#qualSel').onchange = e => {
   const preset = e.target.value;
   store.set('quality', preset);
   wsSend({ type: 'set_quality', preset });
-  hint({ low: '已切换：省流画质', balanced: '已切换：均衡画质', high: '已切换：清晰画质' }[preset] || '画质已切换');
+  hint({ auto: '已切换：智能自适应画质', low: '已切换：省流画质', balanced: '已切换：均衡画质', high: '已切换：清晰画质' }[preset] || '画质已切换');
+};
+$('#pwrBtn').onclick = () => { $('#pwrMenu').hidden = !$('#pwrMenu').hidden; };
+$('#pwrMenu').onclick = e => {
+  const b = e.target.closest('[data-pwr]');
+  if (!b) return;
+  $('#pwrMenu').hidden = true;
+  const act = b.dataset.pwr;
+  if (act === 'cad') {
+    for (const k of ['Control', 'Alt', 'Delete']) wsSend({ type: 'key_down', key: k });
+    for (const k of ['Delete', 'Alt', 'Control']) wsSend({ type: 'key_up', key: k });
+    hint('已发送 Ctrl+Alt+Del');
+    return;
+  }
+  if (act === 'reboot' && !confirm(`确定要远程重启「${primaryMeta?.name || curDev.id}」？`)) return;
+  wsSend({ type: 'power_action', action: act });
 };
 $('#barHide').onclick = () => { $('#bar').hidden = true; $('#barFab').hidden = false; if (fit && term) setTimeout(() => fit.fit(), 30); };
 $('#barFab').onclick = () => { $('#bar').hidden = false; $('#barFab').hidden = true; if (fit && term) setTimeout(() => fit.fit(), 30); };
@@ -2223,12 +2266,28 @@ async function renderLiveSessions() {
   const dur = s => s < 60 ? s + ' 秒' : s < 3600 ? Math.floor(s / 60) + ' 分' : Math.floor(s / 3600) + ' 小时 ' + Math.floor(s % 3600 / 60) + ' 分';
   const MODE = { webrtc: '远程桌面', jpeg: '远程桌面（JPEG）', shell: '远程终端' };
   box.innerHTML = `<h2><span class="live-dot"></span>活动会话（${list.length}）</h2><div class="tbl-wrap"><table>
-    <tr><th>设备</th>${me.role === 'system' ? '<th>域</th>' : ''}<th>控制者</th><th>控制端 IP</th><th>被控端 IP</th><th>类型</th><th>通道</th><th>网络延时</th><th>帧率</th><th>带宽</th><th>丢包</th><th>时长</th></tr>
-    ${list.map(x => { const s = x.stats || {}; return `<tr><td><b>${esc(x.device_name || x.device_id)}</b></td>${me.role === 'system' ? `<td>${esc(x.domain || '—')}</td>` : ''}
+    <tr><th>设备</th><th>节点</th>${me.role === 'system' ? '<th>域</th>' : ''}<th>控制者</th><th>控制端 IP</th><th>被控端 IP</th><th>类型</th><th>通道</th><th>网络延时</th><th>帧率</th><th>带宽</th><th>丢包</th><th>时长</th></tr>
+    ${list.map(x => { const s = x.stats || {}; return `<tr><td><b>${esc(x.device_name || x.device_id)}</b></td><td>${x.node ? `<span class="tag grp">${esc(x.node)}</span>` : '<span class="muted">本节点</span>'}</td>${me.role === 'system' ? `<td>${esc(x.domain || '—')}</td>` : ''}
       <td>${esc(x.user || '—')}</td><td>${esc(x.viewer_ip || '—')}</td><td>${esc(x.agent_ip || '—')}</td><td>${esc(MODE[s.mode] || '—')}</td><td>${esc(s.channel || '—')}</td>
       <td>${nOk(s.rtt_ms) ? `<span class="sig q${quality(s.rtt_ms)}"><i></i><i></i><i></i><i></i></span>${Math.round(s.rtt_ms)} ms` : '—'}</td>
       <td>${nOk(s.fps) && s.mode !== 'shell' ? Math.round(s.fps) : '—'}</td><td>${s.mode !== 'shell' ? fmtKbps(s.kbps) || '—' : '—'}</td><td>${nOk(s.loss) ? s.loss.toFixed(1) + '%' : '—'}</td><td>${dur(x.secs)}</td></tr>`; }).join('')}
   </table></div>`;
+}
+
+const AUDIT_ACT = { view_connect: ['远程连接', 'on'], wol: ['远程唤醒 WOL', 'warn'], device_meta: ['分组/备注', 'grp'], device_remove: ['移除设备', ''] };
+async function renderAudit() {
+  const card = $('#auditCard'), tbl = $('#auditTbl');
+  if (!card || !tbl) return;
+  let rows;
+  try { const r = await fetch('/api/audit?limit=40'); if (!r.ok) return; rows = await r.json(); } catch { return; }
+  card.hidden = !rows.length;
+  if (!rows.length) return;
+  tbl.innerHTML = `<tr><th>时间</th><th>操作人</th><th>动作</th><th>目标设备</th><th>详情 / 来源 IP</th></tr>` + rows.map(x => {
+    const [lbl, cls] = AUDIT_ACT[x.action] || [x.action, ''];
+    const t = x.ts ? new Date(x.ts).toLocaleString('zh-CN', { hour12: false }) : '—';
+    const info = [x.detail, x.ip].filter(Boolean).join(' · ');
+    return `<tr><td class="mono muted">${esc(t)}</td><td>${esc(x.user || '—')}</td><td><span class="tag ${cls}">${esc(lbl)}</span></td><td class="mono">${esc(fmtId(x.target || ''))}</td><td class="muted">${esc(info || '—')}</td></tr>`;
+  }).join('');
 }
 
 // ---------- 身份与域管理 ----------

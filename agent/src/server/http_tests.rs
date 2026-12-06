@@ -1286,4 +1286,11 @@ async fn cluster_domain_replication() {
     assert_eq!(code, 200, "节点 B 应能独立完成域成员登录：{v}");
     let (code, me) = owner_b.get(b.addr, "/api/me").await;
     assert_eq!((code, me["domain"].as_str(), me["user"].as_str()), (200, Some("syncdom"), Some("alice")));
+    // 在节点 A 删除域：通过墓碑同步到节点 B，节点 B 也应删除该域
+    let mut sys_a = admin(a.addr).await;
+    assert_eq!(sys_a.post(a.addr, "/api/domains/delete", json!({"id": "syncdom"})).await.0, 200);
+    wait_for("节点 B 同步删除 syncdom 域", || !b.app.auth.domains.exists("syncdom")).await;
+    // 审计日志接口校验
+    let (code, logs) = sys_a.get(a.addr, "/api/audit?limit=10").await;
+    assert_eq!(code, 200, "{logs}");
 }

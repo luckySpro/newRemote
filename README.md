@@ -41,6 +41,12 @@ Linux 上 App 依赖系统 WebKitGTK（.deb 会自动安装依赖）；无图形
 |---|---|---|
 | ![本机](docs/screenshots/app-local-light.png) | ![远程管理](docs/screenshots/app-devices-dark.png) | ![设置](docs/screenshots/app-settings-light.png) |
 
+| 多端设备页（分组 / 备注 / WOL 唤醒） | 概览（跨节点会话 / 审计日志） | 移动端 PWA（触控板 / 虚拟键盘） |
+|---|---|---|
+| ![设备页](docs/screenshots/web-devices-light.png) | ![概览页](docs/screenshots/web-overview-dark.png) | ![移动端](docs/screenshots/mobile-pwa-suite.png) |
+
+移动端安装与触控手势说明见 [docs/mobile.md](docs/mobile.md)。
+
 ## 快速开始（命令行 / 服务器）
 
 ```bash
