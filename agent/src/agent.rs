@@ -409,10 +409,21 @@ fn spawn_capture(running: Arc<AtomicBool>, tx: mpsc::Sender<Vec<u8>>, fps: u32, 
                 Ok(img) if still.skip(&img, capture::take_refresh()) => {}
                 Ok(img) => {
                     let t_enc = Instant::now();
+                    let (q, max_w) = match webrtc::quality_preset() {
+                        1 => (quality.min(40), 1280u32),
+                        2 => (quality.max(80), 1920u32),
+                        _ => (quality, 1920u32),
+                    };
+                    let img = if img.width() > max_w {
+                        let nh = img.height() * max_w / img.width();
+                        image::imageops::resize(&img, max_w, nh, image::imageops::FilterType::Triangle)
+                    } else {
+                        img
+                    };
                     let (w, h) = img.dimensions();
                     let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
                     let mut buf = Vec::with_capacity(256 * 1024);
-                    let mut e = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
+                    let mut e = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, q);
                     if e.encode_image(&rgb).is_ok() {
                         stats.frame(buf.len(), t_enc - t0, t_enc.elapsed(), w, h);
                         if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send(buf) {
@@ -605,6 +616,12 @@ async fn session(
                             println!("切换到显示器 {}：{}（{}×{}）", i + 1, d.name, d.w, d.h);
                         }
                         let _ = out_tx.send(sync_display(input_tx));
+                    }
+                    // 画质档位切换（low / balanced / high）
+                    Some("set_quality") if cfg.desktop => {
+                        let p = webrtc::set_quality_preset(v["preset"].as_str().unwrap_or("balanced"));
+                        capture::request_refresh();
+                        let _ = out_tx.send(serde_json::json!({"type": "quality", "preset": p}).to_string());
                     }
                     Some("stop") => {
                         println!("停止推送画面");

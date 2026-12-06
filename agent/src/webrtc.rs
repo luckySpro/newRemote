@@ -4,7 +4,32 @@
 
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+/// 画质档位：0 = 均衡（默认），1 = 省流（低带宽/移动网络），2 = 清晰（高码率）
+static QUALITY_PRESET: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_quality_preset(name: &str) -> &'static str {
+    let (v, label) = match name {
+        "low" => (1, "low"),
+        "high" => (2, "high"),
+        _ => (0, "balanced"),
+    };
+    QUALITY_PRESET.store(v, Ordering::Relaxed);
+    label
+}
+
+pub fn quality_preset() -> u8 {
+    QUALITY_PRESET.load(Ordering::Relaxed)
+}
+
+fn preset_params(base_fps: u32, base_kbps: u32, preset: u8) -> (u32, u32, u32) {
+    match preset {
+        1 => (base_fps.min(15).max(1), base_kbps.min(800).max(300), 1280),
+        2 => (base_fps.max(30).min(60), base_kbps.max(5000).min(12000), MAX_WIDTH),
+        _ => (base_fps.max(1), base_kbps.max(300), MAX_WIDTH),
+    }
+}
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -173,14 +198,19 @@ fn encode_loop(
     force_idr: Arc<AtomicBool>,
     tx: mpsc::SyncSender<(Instant, Vec<u8>)>,
 ) -> anyhow::Result<()> {
-    let cfg = EncoderConfig::new()
-        .bitrate(BitRate::from_bps(p.bitrate_kbps * 1000))
-        .max_frame_rate(FrameRate::from_hz(p.fps as f32))
-        .usage_type(UsageType::ScreenContentRealTime)
-        .skip_frames(true);
-    let mut enc = Encoder::with_api_config(OpenH264API::from_source(), cfg)?;
+    let mut preset = quality_preset();
+    let (mut cur_fps, mut cur_kbps, mut max_w) = preset_params(p.fps, p.bitrate_kbps, preset);
+    let make_enc = |fps: u32, kbps: u32| -> anyhow::Result<Encoder> {
+        let cfg = EncoderConfig::new()
+            .bitrate(BitRate::from_bps(kbps * 1000))
+            .max_frame_rate(FrameRate::from_hz(fps as f32))
+            .usage_type(UsageType::ScreenContentRealTime)
+            .skip_frames(true);
+        Ok(Encoder::with_api_config(OpenH264API::from_source(), cfg)?)
+    };
+    let mut enc = make_enc(cur_fps, cur_kbps)?;
     let mut cap = capture::open()?;
-    let interval = Duration::from_millis(1000 / p.fps.max(1) as u64);
+    let mut interval = Duration::from_millis(1000 / cur_fps.max(1) as u64);
     let mut size: Option<(u32, u32)> = None;
     let mut cur = capture::selected();
     // 静止时每秒仍编码一帧（P 帧几乎为 0 字节），让浏览器统计与连接保持活跃
@@ -188,6 +218,22 @@ fn encode_loop(
 
     while !stop.load(Ordering::Relaxed) {
         let t0 = Instant::now();
+        // 控制端动态切换了画质档位：重建编码器并强制关键帧，不中断会话
+        let np = quality_preset();
+        if np != preset {
+            preset = np;
+            let (nf, nk, nw) = preset_params(p.fps, p.bitrate_kbps, preset);
+            if let Ok(new_enc) = make_enc(nf, nk) {
+                enc = new_enc;
+                cur_fps = nf;
+                cur_kbps = nk;
+                max_w = nw;
+                interval = Duration::from_millis(1000 / cur_fps.max(1) as u64);
+                size = None;
+                force_idr.store(true, Ordering::Relaxed);
+                println!("切换画质档位：preset={preset} ({cur_fps}fps, {cur_kbps}kbps, max_w={max_w})");
+            }
+        }
         // 控制端切换了显示器：重新打开采集器（分辨率变化会触发关键帧）
         if capture::selected() != cur {
             cur = capture::selected();
@@ -212,9 +258,9 @@ fn encode_loop(
             continue;
         }
         // Retina 等高分屏先缩放，软件编码才跟得上
-        if img.width() > MAX_WIDTH {
-            let h = img.height() * MAX_WIDTH / img.width();
-            img = image::imageops::resize(&img, MAX_WIDTH, h, image::imageops::FilterType::Triangle);
+        if img.width() > max_w {
+            let h = img.height() * max_w / img.width();
+            img = image::imageops::resize(&img, max_w, h, image::imageops::FilterType::Triangle);
         }
         // H.264 要求宽高为偶数
         let (w, h) = (img.width() & !1, img.height() & !1);

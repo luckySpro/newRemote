@@ -1,0 +1,19 @@
+{
+  "name": "rdesk 远程管理",
+  "short_name": "rdesk",
+  "description": "跨平台远程桌面、远程终端与多节点集群管理",
+  "start_url": "/#devices",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#1a2430",
+  "theme_color": "#3d6b80",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

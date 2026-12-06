@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>rdesk 本机状态</title>
 <script src="/theme/realm.js"></script>
 <link rel="stylesheet" href="/theme/realms.css">
@@ -118,6 +118,14 @@
   /* 状态栏 */
   .sb { height: 26px; flex-shrink: 0; display: flex; align-items: center; gap: 16px; padding: 0 14px; border-top: 1px solid var(--line); background: var(--inset); color: var(--text-2); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
   .sb .st { font-size: 11.5px; }
+  /* 节点快捷操作与二维码弹窗 */
+  .pill.link { cursor: pointer; border: 1px solid currentColor; background: transparent; font: inherit; font-size: 12px; font-weight: 600; }
+  .pill.link:hover { opacity: .85; }
+  .qr-mask { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .qr-card { background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 20px; width: min(320px, 100%); display: flex; flex-direction: column; align-items: center; gap: 12px; box-shadow: 0 16px 40px var(--shadow); }
+  .qr-card h3 { margin: 0; font: 600 15px var(--font-serif); }
+  .qr-box { background: #fff; padding: 12px; border-radius: 10px; line-height: 0; }
+  .qr-url { font-size: 12px; color: var(--text-2); word-break: break-all; text-align: center; }
   @media (max-width: 980px) { .grid2 { grid-template-columns: minmax(0, 1fr); } .rc { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 760px) {
     .content { flex-direction: column; overflow: auto; } .page { overflow: visible; } .insp { width: auto; border-left: 0; border-top: 1px solid var(--line); }
@@ -249,6 +257,8 @@
             <input type="text" id="h-ip" placeholder="可选：在路由器 / 云主机 NAT 后面、要给外网设备中继时填写">
             <label for="h-cl">加入集群</label>
             <div><input type="checkbox" id="h-cl"> <label for="h-cl" style="color:inherit">与其他 rdesk 服务器组成集群（设备可连任意一台，ID 不变）</label></div>
+            <label for="h-invite" class="hcl">入群口令</label>
+            <div class="hcl" style="display:flex;gap:8px"><input type="text" id="h-invite" placeholder="粘贴集群页生成的 rdesk-cluster://… 口令，自动填入密钥与种子节点" spellcheck="false" style="flex:1"><button class="btn" type="button" id="h-invite-apply">解析填入</button></div>
             <label for="h-key" class="hcl">集群密钥</label>
             <input type="password" id="h-key" class="hcl" placeholder="与其他节点相同">
             <label for="h-peers" class="hcl">种子节点</label>
@@ -265,6 +275,17 @@
   </div>
   <footer class="sb" id="sb"><span class="na">正在读取…</span></footer>
 </div>
+<div class="qr-mask" id="qrMask" hidden>
+  <div class="qr-card" role="dialog" aria-modal="true" aria-label="扫码访问">
+    <h3 id="qrTitle">手机扫码打开</h3>
+    <div class="qr-box" id="qrBox"></div>
+    <div class="qr-url mono" id="qrUrl"></div>
+    <div style="display:flex;gap:8px;width:100%">
+      <button class="btn" id="qrCopy" type="button" style="flex:1;justify-content:center">复制地址</button>
+      <button class="btn pri" id="qrClose" type="button" style="flex:1;justify-content:center">关闭</button>
+    </div>
+  </div>
+</div>
 <script>
 const $ = s => document.querySelector(s);
 const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -278,14 +299,22 @@ const sect = (title, rows, extra = '') => `<section class="sect"><h3>${title}${e
 const yes = t => `<span class="ok"><svg><use href="#i-check"/></svg>${t}</span>`;
 const fmtId = id => /^\d{9}$/.test(id) ? `${id.slice(0, 3)} ${id.slice(3, 6)} ${id.slice(6)}` : id;
 const ACCESS = { auto: '自动允许（有人连接时通知）', ask: '每次需本机确认', deny: '禁止远程控制' };
-let desk = false;
+let desk = false, hostSnap = null;
 
 function render(d) {
   const i = d.info || {};
   const perm = d.desktop && d.perm;
   // 顶部：本机设备 ID + 状态标签
+  const hostChip = desk && hostSnap?.supported
+    ? (hostSnap.state === 'running'
+      ? `<button class="pill ok-t link" type="button" data-open-host><i></i>本机服务器 · :${hostSnap.port}${hostSnap.cluster?.on ? ' · 集群' : ''}</button>`
+      : hostSnap.enabled
+        ? `<button class="pill warn-t link" type="button" data-open-host><i></i>本机服务器 · ${hostSnap.state === 'failed' ? '异常' : '启动中'}</button>`
+        : `<button class="pill link" type="button" data-open-host style="color:var(--text-2)">开启本机服务器</button>`)
+    : '';
   const chips = [
     d.online ? '<span class="pill ok-t"><i></i>可被远程</span>' : `<span class="pill bad-t"><i></i>未连接服务器</span>`,
+    hostChip,
     perm ? (d.perm.screen ? '<span class="tag ok-t">屏幕录制 已允许</span>' : '<span class="tag bad-t">屏幕录制 未允许</span>') : '',
     d.desktop ? (d.input_ok ? '<span class="tag ok-t">键鼠控制 可用</span>' : '<span class="tag bad-t">键鼠控制 不可用</span>') : '<span class="tag warn-t">无桌面，仅远程终端</span>',
   ].join('');
@@ -446,8 +475,10 @@ function copyText(text) {
 }
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-copy]');
-  if (!b) return;
-  copyText(b.dataset.copy).then(() => { b.title = '已复制'; b.classList.add('pri'); setTimeout(() => { b.title = '复制设备 ID'; b.classList.remove('pri'); }, 1200); }, () => {});
+  if (b) { copyText(b.dataset.copy).then(() => { b.title = '已复制'; b.classList.add('pri'); setTimeout(() => { b.title = '复制'; b.classList.remove('pri'); }, 1200); }, () => {}); return; }
+  if (e.target.closest('[data-open-host]')) { rdeskShow('settings', 'host'); return; }
+  const qbtn = e.target.closest('[data-qr]');
+  if (qbtn) { showQr(qbtn.dataset.qr, qbtn.dataset.qrTitle || '手机扫码访问管理后台'); }
 });
 // 断开所有控制：带自定义头，Agent 据此确认是本页发起（其它网站无法跨站伪造）
 document.addEventListener('click', async e => {
@@ -558,13 +589,17 @@ async function loadConfig() {
 const hostStates = { off: ['', '未开启'], starting: ['warn-t', '正在启动…'], running: ['ok-t', '运行中'], failed: ['bad-t', '启动失败'] };
 let hostTimer = 0;
 function hostRender(h, fill) {
+  hostSnap = h;
   if (!h.supported) return;
   document.querySelector('#setTabs [data-tab="host"]').hidden = false;
   const [cls, txt] = hostStates[h.state] || hostStates.off;
   $('#h-state').innerHTML = h.enabled || h.state !== 'off' ? `<span class="tag ${cls}">${txt}</span><span class="na">端口 ${h.port}${h.turn_port ? ' · TURN udp ' + h.turn_port : ''}</span>` : '<span class="na">未开启</span>';
   $('#h-err-row').hidden = h.state !== 'failed'; $('#h-err').textContent = h.error || '';
   $('#h-urls-row').hidden = !h.enabled;
-  $('#h-urls').innerHTML = (h.urls || []).map(u => `<span class="mono">${esc(u)}</span>`).join(' ') || '<span class="na">没有找到局域网地址</span>';
+  $('#h-urls').innerHTML = (h.urls || []).map(u => {
+    const httpUrl = u.replace(/^ws:\/\//, 'http://').replace(/^wss:\/\//, 'https://');
+    return `<span style="display:inline-flex;align-items:center;gap:6px;margin-right:8px"><span class="mono">${esc(u)}</span><button class="btn" style="height:24px;padding:0 8px;font-size:12px" type="button" data-copy="${esc(u)}">复制</button><button class="btn" style="height:24px;padding:0 8px;font-size:12px" type="button" data-qr="${esc(httpUrl)}" data-qr-title="手机扫码打开本机服务器后台">扫码访问</button></span>`;
+  }).join('') || '<span class="na">没有找到局域网地址</span>';
   const admin = `http://127.0.0.1:${h.port}/`;
   $('#h-admin').href = admin; $('#h-admin').hidden = h.state !== 'running';
   if (fill) {
@@ -588,6 +623,94 @@ async function hostRefresh() {
 }
 function hostCl() { for (const e of document.querySelectorAll('.hcl')) e.hidden = !$('#h-cl').checked; }
 $('#h-cl').onchange = hostCl;
+// 解析一键入群口令：rdesk-cluster://<base64url JSON {key, peers}>
+$('#h-invite-apply').onclick = () => {
+  const raw = $('#h-invite').value.trim(), msg = $('#h-msg');
+  if (!raw) return;
+  try {
+    const b64 = raw.replace(/^rdesk-cluster:\/\//i, '').replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64 + '='.repeat((4 - b64.length % 4) % 4);
+    const obj = JSON.parse(decodeURIComponent(escape(atob(pad))));
+    if (!obj.key) throw new Error('缺少集群密钥');
+    $('#h-on').checked = true; $('#h-cl').checked = true; hostCl();
+    $('#h-key').value = obj.key;
+    if (obj.peers) $('#h-peers').value = Array.isArray(obj.peers) ? obj.peers.join(', ') : String(obj.peers);
+    msg.className = 'msg ok'; msg.textContent = '已解析入群口令并填入集群密钥与种子节点，请点“保存”生效';
+    $('#h-invite').value = '';
+  } catch (e) {
+    msg.className = 'msg err'; msg.textContent = '口令格式无效：' + (e.message || '请确认已完整复制');
+  }
+};
+// ---- 轻量纯 JS 二维码（ISO 18004 Byte Mode, EC Level L, Ver 1..6）----
+const qrSvg = (() => {
+  const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+  for (let x = 1, i = 0; i < 255; i++) { EXP[i] = x; LOG[x] = i; x = (x << 1) ^ (x & 128 ? 0x11d : 0); }
+  for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+  const mul = (a, b) => a && b ? EXP[LOG[a] + LOG[b]] : 0;
+  const rsGen = n => { let p = [1]; for (let i = 0; i < n; i++) { const q = [1, EXP[i]], r = new Array(p.length + 1).fill(0); for (let a = 0; a < p.length; a++) for (let b = 0; b < 2; b++) r[a + b] ^= mul(p[a], q[b]); p = r; } return p; };
+  const rsRem = (data, n) => { const g = rsGen(n), r = data.concat(new Array(n).fill(0)); for (let i = 0; i < data.length; i++) { const f = r[i]; if (!f) continue; for (let j = 0; j < g.length; j++) r[i + j] ^= mul(g[j], f); } return r.slice(data.length); };
+  // [version, dataCodewords, ecCodewords, blocks, alignPos[]] (EC Level L)
+  const VER = [null, [1, 19, 7, 1, []], [2, 34, 10, 1, [6, 18]], [3, 55, 15, 1, [6, 22]], [4, 80, 20, 1, [6, 26]], [5, 108, 26, 1, [6, 30]], [6, 136, 18, 2, [6, 34]]];
+  return function make(text) {
+    const bytes = new TextEncoder().encode(text);
+    const v = VER.find(x => x && bytes.length + 2 <= x[1]);
+    if (!v) return '<div style="padding:16px;color:#666;font-size:12px">内容过长，请直接复制</div>';
+    const [ver, dcw, ecw, blks, align] = v, sz = ver * 4 + 17;
+    const bits = []; const push = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); };
+    push(4, 4); push(bytes.length, 8); for (const b of bytes) push(b, 8);
+    push(0, Math.min(4, dcw * 8 - bits.length));
+    while (bits.length % 8) bits.push(0);
+    const data = []; for (let i = 0; i < bits.length; i += 8) { let b = 0; for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j]; data.push(b); }
+    for (let pad = 0; data.length < dcw; pad ^= 1) data.push(pad ? 0x11 : 0xec);
+    const bsz = dcw / blks, dbs = [], ebs = [];
+    for (let i = 0; i < blks; i++) { const d = data.slice(i * bsz, (i + 1) * bsz); dbs.push(d); ebs.push(rsRem(d, ecw)); }
+    const cw = []; for (let i = 0; i < bsz; i++) for (const d of dbs) cw.push(d[i]);
+    for (let i = 0; i < ecw; i++) for (const e of ebs) cw.push(e[i]);
+    const m = Array.from({ length: sz }, () => new Int8Array(sz)), f = Array.from({ length: sz }, () => new Uint8Array(sz));
+    const put = (x, y, val) => { m[y][x] = val ? 1 : 0; f[y][x] = 1; };
+    const finder = (cx, cy) => { for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) { const x = cx + dx, y = cy + dy; if (x < 0 || y < 0 || x >= sz || y >= sz) continue; const d = Math.max(Math.abs(dx), Math.abs(dy)); put(x, y, d !== 2 && d !== 4); } };
+    finder(3, 3); finder(sz - 4, 3); finder(3, sz - 4);
+    for (const ay of align) for (const ax of align) { if (f[ay][ax]) continue; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) put(ax + dx, ay + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1); }
+    for (let i = 8; i < sz - 8; i++) { put(i, 6, i % 2 === 0); put(6, i, i % 2 === 0); }
+    put(8, sz - 8, 1);
+    for (let i = 0; i < 9; i++) { if (i !== 6) { f[8][i] = 1; f[i][8] = 1; } }
+    for (let i = 0; i < 8; i++) { f[8][sz - 1 - i] = 1; f[sz - 1 - i][8] = 1; }
+    let bi = 0;
+    for (let x = sz - 1; x >= 1; x -= 2) {
+      if (x === 6) x = 5;
+      const up = ((sz - 1 - x + (x < 6 ? 1 : 0)) / 2) % 2 === 0;
+      for (let i = 0; i < sz; i++) {
+        const y = up ? sz - 1 - i : i;
+        for (const dx of [0, -1]) {
+          const cx = x + dx; if (f[y][cx]) continue;
+          const bit = bi < cw.length * 8 ? (cw[bi >> 3] >> (7 - (bi & 7))) & 1 : 0;
+          m[y][cx] = bit ^ ((y + cx) % 2 === 0 ? 1 : 0); bi++;
+        }
+      }
+    }
+    // Format info for EC L (01) + Mask 0 (000) -> 01000 -> BCH 0x77c4 (111011111000100)
+    const fmt = 0x77c4;
+    for (let i = 0; i <= 5; i++) m[8][i] = (fmt >> (14 - i)) & 1;
+    m[8][7] = (fmt >> 8) & 1; m[8][8] = (fmt >> 7) & 1; m[7][8] = (fmt >> 6) & 1;
+    for (let i = 9; i < 15; i++) m[14 - i][8] = (fmt >> (14 - i)) & 1;
+    for (let i = 0; i < 8; i++) m[8][sz - 1 - i] = (fmt >> i) & 1;
+    for (let i = 8; i < 15; i++) m[sz - 15 + i][8] = (fmt >> i) & 1;
+    let d = '';
+    for (let y = 0; y < sz; y++) for (let x = 0; x < sz; x++) if (m[y][x]) d += `M${x},${y}h1v1h-1z`;
+    return `<svg viewBox="-2 -2 ${sz + 4} ${sz + 4}" width="200" height="200" shape-rendering="crispEdges"><rect x="-2" y="-2" width="${sz + 4}" height="${sz + 4}" fill="#fff"/><path d="${d}" fill="#111"/></svg>`;
+  };
+})();
+let curQrUrl = '';
+function showQr(url, title) {
+  curQrUrl = url;
+  $('#qrTitle').textContent = title || '手机扫码访问';
+  $('#qrBox').innerHTML = qrSvg(url);
+  $('#qrUrl').textContent = url;
+  $('#qrMask').hidden = false;
+}
+$('#qrClose').onclick = () => { $('#qrMask').hidden = true; };
+$('#qrMask').onclick = e => { if (e.target === $('#qrMask')) $('#qrMask').hidden = true; };
+$('#qrCopy').onclick = () => copyText(curQrUrl).then(() => { $('#qrCopy').textContent = '已复制'; setTimeout(() => { $('#qrCopy').textContent = '复制地址'; }, 1200); }, () => {});
 $('#hostForm').onsubmit = async e => {
   e.preventDefault();
   const msg = $('#h-msg'); msg.className = 'msg'; msg.textContent = '正在保存…'; $('#h-save').disabled = true;

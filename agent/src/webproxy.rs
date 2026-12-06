@@ -111,8 +111,7 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>) {
             };
             let local = local.clone();
             tokio::spawn(async move {
-                let server = local.lock().unwrap().server.clone();
-                handle(s, port, &server).await;
+                handle(s, port, &local).await;
             });
         }
     });
@@ -164,6 +163,8 @@ fn local_file(path: &str) -> Option<String> {
     match p {
         "/" | "/index.html" => Some("index.html".into()),
         "/login.html" => Some("login.html".into()),
+        "/manifest.json" => Some("manifest.json".into()),
+        "/icon.svg" => Some("icon.svg".into()),
         _ if p.starts_with("/vendor/") || p.starts_with("/theme/") => {
             Some(p.trim_start_matches('/').to_string())
         }
@@ -192,7 +193,7 @@ fn no_server_page() -> &'static str {
      <h3>还没有设置服务器</h3><p>请先在“设置 → 服务器”里填写服务器地址，再打开远程管理。</p>"
 }
 
-async fn handle(mut s: TcpStream, port: u16, server: &str) {
+async fn handle(mut s: TcpStream, port: u16, local: &Arc<Mutex<Local>>) {
     let Some((head, rest)) = read_head(&mut s, 32 * 1024).await else {
         return;
     };
@@ -211,7 +212,20 @@ async fn handle(mut s: TcpStream, port: u16, server: &str) {
     if !host_ok || !origin_ok {
         return reply(&mut s, "403 Forbidden", "text/plain", b"forbidden").await;
     }
-    let up = Upstream::parse(server);
+    if method == "GET" && path.split('?').next() == Some("/api/local/lan") {
+        let lan = {
+            let g = local.lock().unwrap();
+            g.lan.as_ref().map(|l| l.to_json())
+        };
+        let body = serde_json::json!({
+            "status_port": port.saturating_sub(PORT_OFFSET),
+            "lan": lan,
+        })
+        .to_string();
+        return reply(&mut s, "200 OK", "application/json", body.as_bytes()).await;
+    }
+    let server = local.lock().unwrap().server.clone();
+    let up = Upstream::parse(&server);
     if method == "GET" {
         if let Some(rel) = local_file(&path) {
             let Some(up) = &up else {

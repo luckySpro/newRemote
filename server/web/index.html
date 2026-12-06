@@ -2,13 +2,18 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#3d6b80">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
 <title>rdesk 远程管理</title>
 <link rel="stylesheet" href="/vendor/xterm.css">
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/addon-fit.js"></script>
-<!-- 色境（八套配色）：只在 rdesk 桌面 App 内生效，浏览器版保持原样；色境由 App 按本机设置同步 -->
-<script src="/theme/realm.js" data-only-app></script>
+<!-- 色境（八套中国传统色）：全端统一（桌面 App、浏览器、移动端默认跟随系统深浅色，可手动切换） -->
+<script src="/theme/realm.js"></script>
 <link rel="stylesheet" href="/theme/realms.css">
 <style>
   :root {
@@ -16,19 +21,26 @@
     --pri: #2f6bff; --pri-soft: #eaf0ff; --ok: #16a34a; --ok-soft: #e7f7ec; --warn: #b45309; --warn-soft: #fff4e0;
     --bad: #dc2626; --side: #111827; --side-text: #a7b0c0; --radius: 12px;
   }
-  * { box-sizing: border-box; }
+  /* 全端映射色境语义令牌（浅色与深色模式自动适配） */
+  :root[data-realm] {
+    --panel: var(--surface); --sub: var(--text-2); --faint: var(--text-3);
+    --pri: var(--accent); --pri-soft: var(--accent-soft);
+    --ok-soft: var(--ok-bg); --warn-soft: var(--warn-bg); --bad: var(--danger);
+    --side: var(--nav-bg); --side-text: var(--nav-text);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   [hidden] { display: none !important; }
-  body { margin: 0; font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  body { margin: 0; font: 14px/1.5 var(--font-sans, -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif); background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
   button, input, select { font: inherit; color: inherit; }
-  .btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid var(--line); background: #fff; border-radius: 8px; cursor: pointer; white-space: nowrap; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid var(--field-line, var(--line)); background: var(--panel); color: var(--text); border-radius: 8px; cursor: pointer; white-space: nowrap; }
   a.btn { text-decoration: none; color: inherit; }
-  .btn:hover { border-color: #c9cfdb; background: #f8f9fb; }
-  .btn.pri { background: var(--pri); border-color: var(--pri); color: #fff; }
-  .btn.pri:hover { background: #2259e0; }
+  .btn:hover { border-color: var(--line-strong, #c9cfdb); background: var(--hover-bg, #f8f9fb); }
+  .btn.pri { background: var(--pri); border-color: var(--pri); color: var(--on-accent, #fff); }
+  .btn.pri:hover { background: var(--accent-hover, #2259e0); border-color: var(--accent-hover, #2259e0); }
   .btn.danger { color: var(--bad); }
   .btn.sm { height: 28px; padding: 0 10px; font-size: 13px; }
   .btn svg { width: 16px; height: 16px; flex-shrink: 0; }
-  input.ipt, select.ipt { height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  input.ipt, select.ipt { height: 34px; padding: 0 10px; border: 1px solid var(--field-line, var(--line)); border-radius: 8px; background: var(--panel); color: var(--text); }
   input.ipt:focus, select.ipt:focus { outline: none; border-color: var(--pri); box-shadow: 0 0 0 3px var(--pri-soft); }
 
   /* ---------- 整体布局：左侧导航 + 右侧内容 ---------- */
@@ -76,36 +88,41 @@
   .search { position: relative; flex: 1; min-width: 200px; max-width: 360px; }
   .search svg { position: absolute; left: 10px; top: 9px; width: 16px; height: 16px; color: var(--faint); }
   .search .ipt { width: 100%; padding-left: 32px; }
-  .seg { display: inline-flex; background: #e9ecf2; border-radius: 8px; padding: 3px; }
-  .seg button { border: 0; background: none; height: 28px; padding: 0 12px; border-radius: 6px; cursor: pointer; color: var(--sub); }
-  .seg button.on { background: #fff; color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .seg { display: inline-flex; background: var(--inset, #e9ecf2); border: 1px solid var(--line); border-radius: 8px; padding: 3px; }
+  .seg button { border: 0; background: none; height: 28px; padding: 0 12px; border-radius: 6px; cursor: pointer; color: var(--sub); white-space: nowrap; }
+  .seg button.on { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px var(--shadow, rgba(0,0,0,.08)); }
   .seg button svg { width: 16px; height: 16px; vertical-align: -3px; }
   .spacer { flex: 1; }
 
   #list.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
   .dev { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; display: flex; flex-direction: column; gap: 12px; transition: box-shadow .15s, border-color .15s; }
-  .dev:hover { border-color: #cdd5e3; box-shadow: 0 4px 14px rgba(20,30,60,.06); }
-  .dev.off { background: #fafbfc; }
+  .dev:hover { border-color: var(--line-strong, #cdd5e3); box-shadow: 0 4px 14px var(--shadow, rgba(20,30,60,.06)); }
+  .dev.off { background: var(--inset, #fafbfc); opacity: .88; }
   .dev-h { display: flex; gap: 12px; align-items: flex-start; }
-  .osic { width: 42px; height: 42px; border-radius: 10px; display: grid; place-items: center; flex-shrink: 0; background: #eef1f6; color: #475569; position: relative; }
+  .osic { width: 42px; height: 42px; border-radius: 10px; display: grid; place-items: center; flex-shrink: 0; background: var(--inset, #eef1f6); color: var(--sub, #475569); position: relative; }
   .osic svg { width: 22px; height: 22px; }
-  .osic.windows { background: #e6f0ff; color: #1d64d8; }
-  .osic.macos { background: #f0edff; color: #5b47d6; }
-  .osic.linux { background: #fff3e0; color: #c2610c; }
-  .osic .dot { position: absolute; right: -2px; bottom: -2px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid #fff; background: #b8bfcc; }
-  .osic .dot.on { background: #22c55e; }
+  .osic.windows { background: color-mix(in srgb, var(--pri) 14%, var(--panel)); color: var(--pri); }
+  .osic.macos { background: color-mix(in srgb, #7c5ce6 15%, var(--panel)); color: #7c5ce6; }
+  .osic.linux { background: var(--warn-soft); color: var(--warn); }
+  .osic .dot { position: absolute; right: -2px; bottom: -2px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--panel); background: var(--faint); }
+  .osic .dot.on { background: var(--ok); }
   .dev-t { min-width: 0; flex: 1; }
   .dev-t .nm { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dev-t .id { font: 12px/1.4 Menlo, Consolas, monospace; color: var(--sub); display: flex; align-items: center; gap: 4px; }
+  .dev-t .id { font: 12px/1.4 var(--font-mono, Menlo, Consolas, monospace); color: var(--sub); display: flex; align-items: center; gap: 4px; }
   .copy { border: 0; background: none; padding: 2px; color: var(--faint); cursor: pointer; border-radius: 4px; display: inline-grid; }
   .copy:hover { color: var(--pri); background: var(--pri-soft); }
   .copy svg { width: 13px; height: 13px; }
+  .fav-btn { border: 0; background: none; padding: 4px; color: var(--faint); cursor: pointer; border-radius: 6px; display: inline-grid; flex-shrink: 0; }
+  .fav-btn:hover { background: var(--hover-bg, rgba(0,0,0,.05)); color: var(--warn); }
+  .fav-btn.on { color: #f59e0b; }
+  .fav-btn svg { width: 16px; height: 16px; }
   .tags { display: flex; gap: 6px; flex-wrap: wrap; }
-  .tag { font-size: 12px; padding: 1px 8px; border-radius: 10px; background: #eef1f6; color: #475569; white-space: nowrap; }
+  .tag { font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--inset, #eef1f6); color: var(--sub, #475569); white-space: nowrap; }
   .tag.on { background: var(--ok-soft); color: var(--ok); }
   .tag.view { background: var(--pri-soft); color: var(--pri); }
   .tag.warn { background: var(--warn-soft); color: var(--warn); }
-  .tag.dom { background: #f1ecff; color: #5b3fd1; }
+  .tag.dom { background: color-mix(in srgb, #7c5ce6 16%, var(--panel)); color: #7c5ce6; }
+  .tag.lan { background: color-mix(in srgb, var(--ok) 15%, var(--panel)); color: var(--ok); font-weight: 600; }
   .acts { display: flex; gap: 8px; }
   .acts .btn { flex: 1; justify-content: center; }
   .dev.off .acts { color: var(--faint); font-size: 13px; }
@@ -168,7 +185,37 @@
   .sec th { text-align: left; font-weight: 500; color: var(--sub); font-size: 12px; padding: 8px 6px; border-bottom: 1px solid var(--line); }
   .sec td { padding: 9px 6px; border-bottom: 1px solid #f1f3f7; }
   .sec tr:last-child td { border-bottom: 0; }
-  .sec code { display: block; background: #f4f6fa; border: 1px solid var(--line); padding: 10px 12px; border-radius: 8px; font: 12px/1.5 Menlo, Consolas, monospace; word-break: break-all; white-space: pre-wrap; margin: 8px 0; }
+  .sec code { display: block; background: var(--inset, #f4f6fa); border: 1px solid var(--line); padding: 10px 12px; border-radius: 8px; font: 12px/1.5 var(--font-mono, Menlo, Consolas, monospace); word-break: break-all; white-space: pre-wrap; margin: 8px 0; }
+  .sec td { padding: 9px 6px; border-bottom: 1px solid var(--line); }
+  .mini-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .bar-row .track { height: 8px; border-radius: 4px; background: var(--inset, #eef1f6); overflow: hidden; }
+  /* 移动端顶栏（仅窄屏 Web/PWA 显示） */
+  .m-top { display: none; }
+  /* Web/移动端色境选择器（桌面 App 内隐藏，由 App 侧边栏设置统一管理） */
+  .app #webThemeCard { display: none; }
+  .rc { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+  .rcard { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 8px 10px; text-align: left; cursor: pointer; display: flex; align-items: center; gap: 8px; }
+  .rcard.on { outline: 2px solid var(--pri); outline-offset: 1px; }
+  .rcard .sw { width: 22px; height: 22px; border-radius: 6px; background: var(--accent); border: 2px solid var(--bg); box-shadow: 0 0 0 1px var(--line); flex-shrink: 0; }
+  .rcard b { display: block; font-size: 13px; color: var(--text); }
+  .rcard span { display: block; font-size: 11px; color: var(--sub); }
+  /* 会话悬浮收起球与虚拟扩展键盘栏 */
+  #barFab { position: fixed; top: max(10px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right)); z-index: 28;
+    height: 36px; padding: 0 12px; border-radius: 18px; border: 1px solid rgba(255,255,255,.18);
+    background: rgba(22, 26, 34, .78); color: #e2e8f0; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
+  #barFab svg { width: 15px; height: 15px; }
+  #vkeys { flex-shrink: 0; background: #161a22; border-top: 1px solid #262d3d; padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    display: flex; gap: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; z-index: 24; }
+  #vkeys::-webkit-scrollbar { display: none; }
+  #vkeys button { flex-shrink: 0; min-width: 40px; height: 34px; padding: 0 10px; border-radius: 7px; border: 1px solid #30384b;
+    background: #222835; color: #e2e8f0; font-size: 12px; font-weight: 500; cursor: pointer; }
+  #vkeys button:active { background: #334155; }
+  #vkeys button.on { background: #2f6bff; border-color: #2f6bff; color: #fff; }
+  #bar .btn.on { background: #2f6bff; border-color: #2f6bff; color: #fff; }
+  #qualSel { appearance: none; -webkit-appearance: none; cursor: pointer; padding: 0 8px; }
+  /* 触控板模式下的虚拟光环提示 */
+  #rcur.touch-mode svg { width: 22px; height: 22px; filter: drop-shadow(0 2px 4px rgba(0,0,0,.6)); }
   .sec .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
   .twocol { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
   .twocol > .sec { margin-bottom: 16px; }
@@ -198,18 +245,40 @@
   #term { width: 100%; height: 100%; padding: 6px; background: #111; }
   .hint { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: rgba(0,0,0,.75); color: #fff; padding: 6px 12px; border-radius: 14px; font-size: 13px; pointer-events: none; transition: opacity .3s; z-index: 30; }
 
-  @media (max-width: 1000px) { .top, .twocol, .grid2, .grid3 { grid-template-columns: minmax(0, 1fr); } .stats4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } #list.rows .tags, #list.rows .meta { display: none; } }
+  @media (max-width: 1000px) { .top, .twocol, .grid2, .grid3 { grid-template-columns: minmax(0, 1fr); } .stats4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } #list.rows .tags, #list.rows .meta { display: none; } .rc { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 760px) {
-    #app { flex-direction: column; }
-    #side { width: auto; height: auto; position: sticky; top: 0; z-index: 5; flex-direction: row; align-items: center; }
-    .brand { padding: 10px 12px; font-size: 15px; } .brand .txt { display: none; }
-    nav { flex-direction: row; padding: 0; } nav a { padding: 8px 10px; } nav a span { display: none; }
-    .side-foot { margin: 0 0 0 auto; border: 0; padding: 8px 12px; } .side-foot .who { display: none; }
-    main { padding: 16px 16px 32px; }
-    .quick .lbl { display: none; } .quick .btn { padding: 0 11px; } #fView { display: none; } .search { max-width: none; flex-basis: 100%; }
+    html:not(.app) #app { flex-direction: column; padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
+    html:not(.app) .m-top { display: flex; align-items: center; gap: 10px; padding: max(10px, env(safe-area-inset-top)) 14px 10px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 8; }
+    html:not(.app) .m-top .logo { width: 28px; height: 28px; border-radius: 7px; background: var(--logo-bg, var(--pri)); color: var(--logo-fg, var(--on-accent, #fff)); display: grid; place-items: center; }
+    html:not(.app) .m-top .logo svg { width: 16px; height: 16px; }
+    html:not(.app) .m-top b { font: 600 15px var(--font-serif, inherit); }
+    html:not(.app) .m-top .m-user { margin-left: auto; font-size: 12px; color: var(--sub); max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    html:not(.app) #side { position: fixed; left: 0; right: 0; bottom: 0; top: auto; width: auto; height: auto; z-index: 15;
+      flex-direction: row; background: var(--panel); border-top: 1px solid var(--line); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); box-shadow: 0 -2px 12px var(--shadow, rgba(0,0,0,.06)); }
+    html:not(.app) #side .brand, html:not(.app) #side .side-foot { display: none; }
+    html:not(.app) #side nav { flex: 1; flex-direction: row; justify-content: space-around; padding: 0; gap: 2px; }
+    html:not(.app) #side nav a { flex: 1; flex-direction: column; justify-content: center; gap: 2px; padding: 6px 4px; font-size: 11px; color: var(--sub); border-radius: 8px; position: relative; }
+    html:not(.app) #side nav a svg { width: 20px; height: 20px; }
+    html:not(.app) #side nav a.on { background: var(--pri-soft); color: var(--pri); font-weight: 600; }
+    html:not(.app) #side nav a .nbadge { position: absolute; top: 2px; right: 10px; margin: 0; min-width: 16px; height: 16px; line-height: 16px; font-size: 10px; }
+    main { padding: 14px 14px 28px; }
+    .page-head h1 { font-size: 19px; }
+    .quick { padding: 14px; } .quick .lbl { display: none; } .quick .btn { padding: 0 12px; height: 40px; } .quick .ipt { height: 40px; }
+    #fView { display: none; } .search { max-width: none; flex-basis: 100%; }
+    .tools { gap: 8px; } .seg { overflow-x: auto; max-width: 100%; }
+    .dev { padding: 14px; } .acts .btn { height: 36px; font-size: 13px; }
     .stats { gap: 8px; } .stats4 { gap: 8px; } .bar-row { grid-template-columns: 72px minmax(0, 1fr) 40px; } .stat { padding: 12px; } .stat .n { font-size: 20px; }
     #list.rows .acts { width: auto; }
-    #bar { gap: 6px; padding: 0 8px; } #bar .lbl { display: none; } #stat { display: none; }
+    #bar { height: calc(46px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 8px 0; gap: 5px; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+    #bar::-webkit-scrollbar { display: none; }
+    #bar .btn { height: 32px; padding: 0 9px; flex-shrink: 0; } #bar .lbl { display: none; } #stat { display: none; } #title { max-width: 110px; }
+    /* 移动端面板改为 Bottom Sheet 底部抽屉 */
+    #netPanel, #filePanel, #clipPanel {
+      position: fixed; left: 0; right: 0; bottom: 0; top: auto; width: auto; max-width: none;
+      max-height: 76dvh; border-radius: 16px 16px 0 0; padding-bottom: env(safe-area-inset-bottom);
+      box-shadow: 0 -8px 32px rgba(0,0,0,.45);
+    }
+    #netBtn .rt { display: none; }
   }
   /* ---------- 远程状态面板（会话页右上浮层）与活动会话 ---------- */
   #netBtn { gap: 6px; font-variant-numeric: tabular-nums; }
@@ -220,7 +289,7 @@
   .sig.q2 i:nth-child(-n+2) { background: #eab308; }
   .sig.q1 i:nth-child(1) { background: #ef4444; }
   #netPanel { position: absolute; top: 56px; right: 12px; z-index: 25; width: 320px; max-width: calc(100vw - 24px); max-height: calc(100% - 68px); overflow-y: auto;
-    background: #fff; color: var(--text); border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,.35); font-size: 13px; }
+    background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,.35); font-size: 13px; }
   #netPanel .nh { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); font-size: 15px; font-weight: 600; }
   #netPanel .nh .sig { height: 18px; gap: 3px; } #netPanel .nh .sig i { width: 4px; background: #d5dae3; }
   #netPanel .nh .sig i:nth-child(1) { height: 6px; } #netPanel .nh .sig i:nth-child(2) { height: 10px; } #netPanel .nh .sig i:nth-child(3) { height: 14px; } #netPanel .nh .sig i:nth-child(4) { height: 18px; }
@@ -241,7 +310,7 @@
   #dispSel { appearance: none; -webkit-appearance: none; padding-right: 10px; max-width: 180px; cursor: pointer; }
   /* 剪贴板与文本输入面板 */
   #filePanel { position: absolute; top: 56px; right: 12px; z-index: 26; width: 420px; max-width: calc(100vw - 24px); max-height: calc(100% - 68px); display: flex; flex-direction: column;
-    background: #fff; color: var(--text); border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,.35); font-size: 13px; }
+    background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,.35); font-size: 13px; }
   #filePanel[hidden] { display: none; }
   #filePanel .nh { display: flex; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 15px; font-weight: 600; }
   #filePanel .nh .x { margin-left: auto; border: 0; background: none; color: var(--faint); cursor: pointer; padding: 4px; border-radius: 6px; display: grid; }
@@ -262,7 +331,7 @@
   #xfers .err { color: #dc2626; } #xfers .ok { color: #16a34a; }
   #stage.drop { outline: 3px dashed #60a5fa; outline-offset: -8px; }
   #clipPanel { position: absolute; top: 56px; right: 12px; z-index: 26; width: 340px; max-width: calc(100vw - 24px); max-height: calc(100% - 68px); overflow-y: auto;
-    background: #fff; color: var(--text); border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,.35); font-size: 13px; }
+    background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,.35); font-size: 13px; }
   #clipPanel .nh { display: flex; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 15px; font-weight: 600; }
   #clipPanel .nh .x { margin-left: auto; border: 0; background: none; color: var(--faint); cursor: pointer; padding: 4px; border-radius: 6px; display: grid; }
   #clipPanel .nh .x svg { width: 16px; height: 16px; }
@@ -417,9 +486,18 @@
   <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></symbol>
   <symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></symbol>
+  <symbol id="i-touch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 15h18M12 15v5"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
 </svg>
 
 <div id="app">
+  <header class="m-top">
+    <div class="logo"><svg><use href="#i-monitor"/></svg></div>
+    <b>rdesk</b>
+    <span class="m-user" id="mUser"></span>
+  </header>
   <aside id="side">
     <div class="brand"><div class="logo"><svg><use href="#i-monitor"/></svg></div><span class="txt">rdesk 远程管理</span></div>
     <nav>
@@ -452,7 +530,7 @@
       </div>
       <div class="tools">
         <div class="search"><svg><use href="#i-search"/></svg><input class="ipt" id="q" placeholder="搜索名称、ID、系统…" autocomplete="off"></div>
-        <div class="seg" id="fStatus"><button data-v="all" class="on">全部</button><button data-v="online">在线</button><button data-v="offline">离线</button><button data-v="recent">最近</button></div>
+        <div class="seg" id="fStatus"><button data-v="all" class="on">全部</button><button data-v="online">在线</button><button data-v="fav">常用</button><button data-v="lan" id="fLanBtn" hidden>附近直连</button><button data-v="offline">离线</button><button data-v="recent">最近</button></div>
         <select class="ipt" id="fOs"><option value="">全部系统</option><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option></select>
         <select class="ipt" id="fDom" hidden><option value="">全部域</option></select>
         <span class="spacer"></span>
@@ -508,16 +586,26 @@
         <div class="row"><input class="ipt" id="clPeerUrl" placeholder="其他节点地址，例如 ws://5.6.7.8:8080" style="flex:1;max-width:420px"><button class="btn" id="clPeerAdd">添加节点</button></div>
       </div>
       <div class="card sec" id="clJoinCard"><h2>部署新节点</h2>
-        <div class="muted">在一台有公网 IP 的机器上下载服务端，运行下面的命令（替换中文部分），它会自动加入本集群；云防火墙放行 TCP 8080、UDP 3478、UDP 49160-49200。</div>
+        <div class="muted">桌面版客户端：打开「设置 › 本机服务器」，开启集群并粘贴下面的一键入群口令即可加入本集群。</div>
+        <code id="clInviteTok"></code>
+        <div class="row" style="margin-bottom:14px"><button class="btn sm pri" id="clInviteCopy"><svg><use href="#i-copy"/></svg>复制一键入群口令</button></div>
+        <div class="muted">命令行 / 云服务器：下载服务端后运行下面的命令（替换中文部分），云防火墙放行 TCP 8080、UDP 3478、UDP 49160-49200。</div>
         <code id="clJoinCmd"></code>
-        <div class="row"><button class="btn sm pri" id="clJoinCopy"><svg><use href="#i-copy"/></svg>复制命令</button></div>
+        <div class="row"><button class="btn sm" id="clJoinCopy"><svg><use href="#i-copy"/></svg>复制命令</button></div>
         <div class="muted" style="margin-top:10px">客户端可以写多台服务器（逗号分隔），自动选最快的一台、断线换下一台；只写一台也行，连上后会自动记下集群里的其他节点。</div>
       </div>
     </section>
 
     <section id="pgAccount" hidden>
-      <div class="page-head"><div><h1>账号</h1><p>当前登录信息、用户名与密码</p></div></div>
+      <div class="page-head"><div><h1>账号</h1><p>当前登录信息、外观配色与密码管理</p></div></div>
       <div class="card sec"><h2>登录信息</h2><dl class="kv" id="acInfo"></dl></div>
+      <div class="card sec" id="webThemeCard"><h2>外观（色境）</h2>
+        <div class="row" style="margin-top:8px">
+          <div class="seg" id="wtMode"><button data-v="follow" type="button">跟随系统</button><button data-v="fixed" type="button">固定一套</button></div>
+          <span class="muted">八套中国传统色，点选即用，自动保存于本设备</span>
+        </div>
+        <div class="rc" id="wtRealms"></div>
+      </div>
       <div class="card sec" id="acEdit"><h2>修改用户名和密码</h2>
         <div class="muted" style="margin-bottom:10px">只填要改的项，留空表示不改；都需要输入当前密码确认。修改后其他已登录的地方需要重新登录。</div>
         <div class="row"><input class="ipt" id="acUser" placeholder="新用户名" autocomplete="username"><input class="ipt" id="pwNew" type="password" placeholder="新密码（≥8 位，留空不改）" autocomplete="new-password"><input class="ipt" id="pwNew2" type="password" placeholder="再次输入新密码" autocomplete="new-password"></div>
@@ -534,14 +622,22 @@
     <span id="title">未连接</span><span id="mode" hidden></span><span id="stat"></span>
     <span class="spacer"></span>
     <button class="btn" id="netBtn" hidden title="连接信息"><span class="sig" id="netBars"><i></i><i></i><i></i><i></i></span><span class="rt" id="netRtt">—</span></button>
+    <select class="btn" id="qualSel" hidden title="画质档位">
+      <option value="balanced">均衡</option>
+      <option value="low">省流</option>
+      <option value="high">清晰</option>
+    </select>
     <select class="btn" id="dispSel" hidden title="切换显示器"></select>
+    <button class="btn" id="touchModeBtn" hidden title="切换直触 / 触控板模式"><svg><use href="#i-touch"/></svg><span class="lbl">触控板</span></button>
     <button class="btn" id="fileBtn" hidden title="文件传输"><svg><use href="#i-folder"/></svg><span class="lbl">文件</span></button>
     <button class="btn" id="clipBtn" hidden title="剪贴板、输入文字、组合键"><svg><use href="#i-clip"/></svg><span class="lbl">剪贴板</span></button>
-    <button class="btn" id="kbd" hidden title="弹出键盘"><svg><use href="#i-kbd"/></svg><span class="lbl">键盘</span></button>
+    <button class="btn" id="kbd" hidden title="弹出键盘与快捷按键栏"><svg><use href="#i-kbd"/></svg><span class="lbl">键盘</span></button>
     <button class="btn" id="zoomreset" hidden>1:1</button>
     <button class="btn" id="fs" title="全屏"><svg><use href="#i-full"/></svg><span class="lbl">全屏</span></button>
+    <button class="btn" id="barHide" title="收起工具栏（释放全屏画面）"><svg><use href="#i-up"/></svg></button>
     <button class="btn danger" id="close" hidden><svg><use href="#i-x"/></svg><span class="lbl">断开</span></button>
   </div>
+  <button id="barFab" type="button" hidden title="展开工具栏"><svg><use href="#i-menu"/></svg><span>工具栏</span></button>
   <input id="kin" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="position:fixed;left:-1000px;top:0;opacity:0;width:1px;height:1px">
   <div id="netPanel" hidden></div>
   <div id="filePanel" hidden>
@@ -589,6 +685,22 @@
     <canvas id="cv" tabindex="0" hidden></canvas>
     <div id="term" hidden></div>
     <div id="rcur" hidden><svg viewBox="0 0 20 20"><path d="M2.5 1.5v15l4-3.7 2.6 5.8 2.6-1.1-2.5-5.7h5.3z" fill="#fff" stroke="#111" stroke-width="1.3" stroke-linejoin="round"/></svg></div>
+  </div>
+  <div id="vkeys" hidden role="toolbar" aria-label="快捷功能键">
+    <button type="button" data-vk="Escape">Esc</button>
+    <button type="button" data-vk="Tab">Tab</button>
+    <button type="button" data-mod="Control">Ctrl</button>
+    <button type="button" data-mod="Alt">Alt</button>
+    <button type="button" data-mod="Meta">⌘</button>
+    <button type="button" data-vk="ArrowLeft">←</button>
+    <button type="button" data-vk="ArrowUp">↑</button>
+    <button type="button" data-vk="ArrowDown">↓</button>
+    <button type="button" data-vk="ArrowRight">→</button>
+    <button type="button" data-vk="Delete">Del</button>
+    <button type="button" data-combo="c">Ctrl+C</button>
+    <button type="button" data-combo="v">Ctrl+V</button>
+    <button type="button" data-vka="ime">输入法</button>
+    <button type="button" data-vka="hide">收起</button>
   </div>
 </section>
 
@@ -707,16 +819,41 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 
-// ===== 设备列表 =====
+// ===== 设备列表（含常用收藏与本机附近直连设备） =====
+let localLan = { status_port: 0, peers: [] };
+async function loadLocalLan() {
+  if (!window.rdeskServer) return;
+  try {
+    const r = await fetch('/api/local/lan', { cache: 'no-store' });
+    if (!r.ok) return;
+    const j = await r.json();
+    localLan = { status_port: j.status_port || 47800, peers: (j.lan && j.lan.peers) || [] };
+    const btn = $('#fLanBtn');
+    if (btn) {
+      btn.hidden = !localLan.peers.length;
+      btn.textContent = `附近直连 (${localLan.peers.length})`;
+    }
+  } catch {}
+}
+const getFavs = () => store.get('favs', []);
+function toggleFav(id) {
+  const f = getFavs();
+  const next = f.includes(id) ? f.filter(x => x !== id) : [id, ...f];
+  store.set('favs', next);
+  render();
+}
 async function refresh() {
   const res = await fetch('/api/devices');
   if (res.status === 401) return location.replace('/login.html');
   devices = await res.json();
+  loadLocalLan();
   render();
 }
 
 function render() {
   const recent = store.get('recent', []);
+  const favs = getFavs();
+  const lanMap = new Map((localLan.peers || []).map(p => [String(p.id), p]));
   const on = devices.filter(d => d.online).length;
   $('#devCount').innerHTML = `<span>共 ${devices.length} 台</span><span style="color:var(--ok)">● ${on} 在线</span>`;
   if (isApp) renderSb(on);
@@ -731,21 +868,39 @@ function render() {
     $('#fDom').hidden = doms.length < 2 && !doms[0];
   }
   const q = filt.q.toLowerCase(), qd = q.replace(/[\s-]/g, '');
+  const L = $('#list');
+  // 附近直连筛选：直接展示本机 mDNS / Tailscale 发现的已验证设备
+  if (filt.status === 'lan') {
+    const peers = (localLan.peers || []).filter(p => !q || [p.name, p.id, p.addr, p.via].some(v => String(v || '').toLowerCase().includes(q)));
+    L.className = 'grid';
+    if (!peers.length) { L.innerHTML = '<div class="empty"><h3>暂未发现附近设备</h3><p>同一局域网或 Tailscale 网络内的同域设备会自动出现在这里。</p></div>'; return; }
+    const base = `http://127.0.0.1:${localLan.status_port || 47800}/remote/`;
+    L.innerHTML = peers.map(p => `<div class="dev">
+      <div class="dev-h"><div class="osic">${icon('monitor')}<span class="dot on"></span></div>
+        <div class="dev-t"><div class="nm">${esc(p.name || p.id)}</div><div class="id">ID ${esc(fmtId(p.id))}</div></div></div>
+      <div class="tags"><span class="tag lan">${esc(p.via || '局域网')}直连</span><span class="tag">证书已验</span></div>
+      <div class="meta"><span>${esc(p.addr)}</span></div>
+      <div class="acts"><a class="btn pri sm" href="${base}#devices" target="_blank" rel="noopener">${icon('monitor')}打开直连控制台</a></div>
+    </div>`).join('');
+    return;
+  }
   let list = devices.filter(d =>
     (!q || [d.name, d.host, d.os, OS[d.os], d.arch, d.domain].some(v => String(v || '').toLowerCase().includes(q)) || (/^\d+$/.test(qd) && d.id.includes(qd))) &&
     (filt.status !== 'online' || d.online) && (filt.status !== 'offline' || !d.online) &&
+    (filt.status !== 'fav' || favs.includes(d.id)) &&
     (filt.status !== 'recent' || recent.includes(d.id)) &&
     (!filt.os || d.os === filt.os) && (!filt.dom || (d.domain || '') === filt.dom));
-  // 在线优先；“最近”按最近连接时间排序
+  // 在线优先、收藏置顶；“最近”按最近连接时间排序
   list.sort((a, b) => filt.status === 'recent' ? recent.indexOf(a.id) - recent.indexOf(b.id)
-    : (b.online - a.online) || String(a.name || a.id).localeCompare(String(b.name || b.id), 'zh'));
-  const L = $('#list');
+    : (b.online - a.online) || (favs.includes(b.id) - favs.includes(a.id)) || String(a.name || a.id).localeCompare(String(b.name || b.id), 'zh'));
   if (isApp) return renderTable(L, list);
   L.className = filt.view;
   if (!list.length) { L.innerHTML = emptyHtml(); return; }
   L.innerHTML = list.map(d => {
+    const isFav = favs.includes(d.id), peer = lanMap.get(String(d.id));
     const tags = [
       `<span class="tag ${d.online ? 'on' : ''}">${d.online ? '在线' : '离线'}</span>`,
+      peer ? `<span class="tag lan" title="已通过证书互验，可局域网直连">${esc(peer.via || '局域网')}直连</span>` : '',
       `<span class="tag">${esc(OS[d.os] || d.os || '未知')}${d.arch ? ' · ' + esc(d.arch) : ''}</span>`,
       me.role === 'system' && d.domain ? `<span class="tag dom">${esc(d.domain)}</span>` : '',
       d.node ? `<span class="tag" title="设备连在集群里的其他服务器上">节点 ${esc(d.node)}</span>` : '',
@@ -761,7 +916,8 @@ function render() {
     return `<div class="dev ${d.online ? '' : 'off'}" data-id="${esc(d.id)}" data-name="${esc(d.name)}" data-domain="${esc(d.domain)}">
       <div class="dev-h"><div class="osic ${esc(d.os)}">${icon(d.os === 'linux' ? 'term' : 'monitor')}<span class="dot ${d.online ? 'on' : ''}"></span></div>
         <div class="dev-t"><div class="nm" title="${esc(d.name || d.id)}">${esc(d.name || d.id)}</div>
-          <div class="id">ID ${esc(fmtId(d.id))}<button class="copy" data-copy="${esc(d.id)}" title="复制 ID">${icon('copy')}</button></div></div></div>
+          <div class="id">ID ${esc(fmtId(d.id))}<button class="copy" data-copy="${esc(d.id)}" title="复制 ID">${icon('copy')}</button></div></div>
+        <button class="fav-btn ${isFav ? 'on' : ''}" data-fav="${esc(d.id)}" title="${isFav ? '取消常用' : '设为常用（置顶）'}" type="button">${icon('star')}</button></div>
       <div class="tags">${tags}</div>
       ${meta}
       <div class="acts">${acts}</div>
@@ -771,6 +927,7 @@ function render() {
     const el = b.closest('.dev');
     b.onclick = e => { e.stopPropagation(); connect(el.dataset.id, el.dataset.name, b.dataset.k, el.dataset.domain); };
   });
+  L.querySelectorAll('[data-fav]').forEach(b => b.onclick = e => { e.stopPropagation(); toggleFav(b.dataset.fav); });
   L.querySelectorAll('[data-rm-dev]').forEach(b => b.onclick = async () => {
     const el = b.closest('.dev');
     if (!confirm(`从列表移除 ${el.dataset.name || el.dataset.id}？设备再次上线时会重新出现；要彻底移除请在设备上运行 rdesk-agent uninstall。`)) return;
@@ -1052,9 +1209,22 @@ function connect(id, name, kind = 'desktop', domain = '', ticket = '') {
   const begin = () => {
     $('#close').hidden = false;
     $('#fileBtn').hidden = false;
-    if (kind === 'shell') { $('#kbd').hidden = true; $('#clipBtn').hidden = true; return startShell(); }
+    $('#bar').hidden = false; $('#barFab').hidden = true;
+    if (kind === 'shell') {
+      $('#kbd').hidden = !isTouch;
+      $('#vkeys').hidden = !isTouch;
+      $('#clipBtn').hidden = true; $('#qualSel').hidden = true; $('#touchModeBtn').hidden = true;
+      return startShell();
+    }
     $('#clipBtn').hidden = false;
+    $('#qualSel').hidden = false;
+    $('#touchModeBtn').hidden = !isTouch;
     $('#kbd').hidden = !isTouch;
+    $('#vkeys').hidden = true;
+    const savedQual = store.get('quality', 'balanced');
+    $('#qualSel').value = savedQual;
+    if (savedQual !== 'balanced') wsSend({ type: 'set_quality', preset: savedQual });
+    syncTouchModeUI();
     zoom = { s: 1, x: 0, y: 0 }; applyZoom();
     startDesktop();
   };
@@ -1116,7 +1286,7 @@ function connect(id, name, kind = 'desktop', domain = '', ticket = '') {
   ws.onclose = () => {
     if (ws !== sock) return;   // 已主动断开或已换到别的设备
     $('#title').textContent = (name || id) + '（已断开）';
-    $('#close').hidden = true; $('#kbd').hidden = true; $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true; $('#fileBtn').hidden = true; $('#filePanel').hidden = true; resetFiles();
+    $('#close').hidden = true; $('#kbd').hidden = true; $('#vkeys').hidden = true; $('#qualSel').hidden = true; $('#touchModeBtn').hidden = true; $('#bar').hidden = false; $('#barFab').hidden = true; $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true; $('#fileBtn').hidden = true; $('#filePanel').hidden = true; resetFiles();
     if (mode !== 'shell') { setMode(''); $('#emptyTxt').textContent = kickMsg || '连接已断开'; $('#empty').querySelector('.spin').hidden = true; }
     if (kickMsg) hint(kickMsg);
   };
@@ -1129,7 +1299,7 @@ function startDesktop() {
 function disconnect() {
   if (mode === 'webrtc' || mode === 'jpeg') wsSend({ type: 'release_all' });
   stopShell();
-  $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true; $('#fileBtn').hidden = true; $('#filePanel').hidden = true; resetFiles();
+  $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true; $('#fileBtn').hidden = true; $('#filePanel').hidden = true; $('#qualSel').hidden = true; $('#touchModeBtn').hidden = true; $('#vkeys').hidden = true; $('#bar').hidden = false; $('#barFab').hidden = true; resetFiles();
   clearTimeout(fallbackTimer);
   if (pc) { pc.close(); pc = null; }
   if (ws) { const w = ws; ws = null; w.close(); }
@@ -1258,10 +1428,34 @@ for (const el of [vid, cv]) {
   el.addEventListener('blur', () => wsSend({ type: 'release_all' }));
 }
 
-// ===== 手机触控 =====
-// 单指点按=左键单击；长按=右键；单指拖动=按住左键拖动；
-// 双指上下滑=滚轮；双指捏合=缩放画面，放大后双指拖动=平移；⌨️ 按钮=弹出键盘
+// ===== 手机触控（直触模式 / 触控板模式）+ 工具栏收起 + 画质切换 + 虚拟扩展键盘 =====
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+let touchMode = store.get('touchMode', 'trackpad'); // 'trackpad' | 'direct'
+let vcur = { x: 0.5, y: 0.5 };
+function syncTouchModeUI() {
+  const b = $('#touchModeBtn');
+  if (!b) return;
+  const tp = touchMode === 'trackpad';
+  b.classList.toggle('on', tp);
+  b.title = tp ? '当前：触控板模式（点击切为直触模式）' : '当前：直触模式（点击切为触控板模式）';
+  const lbl = b.querySelector('.lbl'); if (lbl) lbl.textContent = tp ? '触控板' : '直触';
+  $('#rcur').classList.toggle('touch-mode', tp && isTouch);
+}
+$('#touchModeBtn').onclick = () => {
+  touchMode = touchMode === 'trackpad' ? 'direct' : 'trackpad';
+  store.set('touchMode', touchMode);
+  syncTouchModeUI();
+  hint(touchMode === 'trackpad' ? '触控板模式：单指移指针 · 轻点左键 · 双指轻点右键' : '直触模式：点哪按哪 · 长按右键');
+};
+$('#qualSel').onchange = e => {
+  const preset = e.target.value;
+  store.set('quality', preset);
+  wsSend({ type: 'set_quality', preset });
+  hint({ low: '已切换：省流画质', balanced: '已切换：均衡画质', high: '已切换：清晰画质' }[preset] || '画质已切换');
+};
+$('#barHide').onclick = () => { $('#bar').hidden = true; $('#barFab').hidden = false; if (fit && term) setTimeout(() => fit.fit(), 30); };
+$('#barFab').onclick = () => { $('#bar').hidden = false; $('#barFab').hidden = true; if (fit && term) setTimeout(() => fit.fit(), 30); };
+
 let zoom = { s: 1, x: 0, y: 0 };
 function applyZoom() {
   for (const el of [vid, cv]) el.style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})`;
@@ -1275,31 +1469,52 @@ function hint(text) {
   let h = document.querySelector('.hint');
   if (!h) { h = document.createElement('div'); h.className = 'hint'; document.body.appendChild(h); }
   h.textContent = text; h.style.opacity = 1;
-  clearTimeout(hintTimer); hintTimer = setTimeout(() => h.style.opacity = 0, 1200);
+  clearTimeout(hintTimer); hintTimer = setTimeout(() => h.style.opacity = 0, 1400);
+}
+function moveVcur(el, nx, ny) {
+  vcur.x = Math.min(1, Math.max(0, nx));
+  vcur.y = Math.min(1, Math.max(0, ny));
+  wsSend({ type: 'mouse_move', x: vcur.x, y: vcur.y });
+  // 本地立即绘制虚拟光标，触控板模式下零延迟跟手
+  const r = el.getBoundingClientRect(), sr = $('#stage').getBoundingClientRect();
+  const c = $('#rcur');
+  c.hidden = false;
+  c.style.transform = `translate(${r.left - sr.left + vcur.x * r.width}px, ${r.top - sr.top + vcur.y * r.height}px)`;
 }
 
 for (const el of [vid, cv]) {
-  let t0 = null, longTimer = null, dragging = false, two = null, wheelAcc = 0;
+  let t0 = null, longTimer = null, dragging = false, moved = false, two = null, wheelAcc = 0, lastTap = 0;
   const tp = t => pos(el, t);
   el.addEventListener('touchstart', e => {
     e.preventDefault();
     if (e.touches.length === 1) {
-      const t = e.touches[0];
-      t0 = { x: t.clientX, y: t.clientY, p: tp(t), time: Date.now() };
-      dragging = false;
-      longTimer = setTimeout(() => {      // 长按 = 右键
-        if (!t0 || dragging) return;
-        wsSend({ type: 'mouse_move', ...t0.p });
-        wsSend({ type: 'mouse_down', button: 'right' }); wsSend({ type: 'mouse_up', button: 'right' });
-        navigator.vibrate && navigator.vibrate(30);
-        hint('右键'); t0 = null;
-      }, 550);
+      const t = e.touches[0], now = Date.now();
+      const isDbl = touchMode === 'trackpad' && (now - lastTap < 300);
+      t0 = { x: t.clientX, y: t.clientY, lx: t.clientX, ly: t.clientY, p: tp(t), time: now, dbl: isDbl };
+      dragging = false; moved = false;
+      if (isDbl) {
+        // 触控板模式：轻点后紧接着按住 = 拖拽锁定
+        dragging = true;
+        wsSend({ type: 'mouse_move', ...vcur });
+        wsSend({ type: 'mouse_down', button: 'left' });
+        hint('拖拽中');
+        return;
+      }
+      if (touchMode === 'direct') {
+        longTimer = setTimeout(() => {      // 直触模式：长按 = 右键
+          if (!t0 || dragging) return;
+          wsSend({ type: 'mouse_move', ...t0.p });
+          wsSend({ type: 'mouse_down', button: 'right' }); wsSend({ type: 'mouse_up', button: 'right' });
+          navigator.vibrate && navigator.vibrate(30);
+          hint('右键'); t0 = null;
+        }, 550);
+      }
     } else if (e.touches.length === 2) {
       clearTimeout(longTimer);
       if (dragging) { wsSend({ type: 'mouse_up', button: 'left' }); dragging = false; }
       t0 = null;
       const [a, b] = e.touches;
-      two = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), cx: (a.clientX + b.clientX) / 2, cy: (a.clientY + b.clientY) / 2, s: zoom.s, zx: zoom.x, zy: zoom.y, pinched: false };
+      two = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), cx: (a.clientX + b.clientX) / 2, cy: (a.clientY + b.clientY) / 2, s: zoom.s, zx: zoom.x, zy: zoom.y, pinched: false, moved: false, time: Date.now() };
       wheelAcc = 0;
     }
   }, { passive: false });
@@ -1308,20 +1523,31 @@ for (const el of [vid, cv]) {
     e.preventDefault();
     if (e.touches.length === 1 && t0) {
       const t = e.touches[0];
-      if (!dragging && Math.hypot(t.clientX - t0.x, t.clientY - t0.y) > 10) {   // 开始拖动
-        clearTimeout(longTimer); dragging = true;
-        wsSend({ type: 'mouse_move', ...t0.p }); wsSend({ type: 'mouse_down', button: 'left' });
+      if (touchMode === 'trackpad') {
+        const dx = t.clientX - t0.lx, dy = t.clientY - t0.ly;
+        if (!moved && Math.hypot(t.clientX - t0.x, t.clientY - t0.y) > 5) moved = true;
+        if (moved) {
+          const r = el.getBoundingClientRect();
+          const gain = 1.35 / Math.max(1, zoom.s * 0.7);
+          moveVcur(el, vcur.x + (dx * gain) / Math.max(1, r.width), vcur.y + (dy * gain) / Math.max(1, r.height));
+        }
+        t0.lx = t.clientX; t0.ly = t.clientY;
+      } else {
+        if (!dragging && Math.hypot(t.clientX - t0.x, t.clientY - t0.y) > 10) {
+          clearTimeout(longTimer); dragging = true;
+          wsSend({ type: 'mouse_move', ...t0.p }); wsSend({ type: 'mouse_down', button: 'left' });
+        }
+        if (dragging) wsSend({ type: 'mouse_move', ...tp(t) });
       }
-      if (dragging) wsSend({ type: 'mouse_move', ...tp(t) });
     } else if (e.touches.length === 2 && two) {
       const [a, b] = e.touches;
       const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
       const cx = (a.clientX + b.clientX) / 2, cy = (a.clientY + b.clientY) / 2;
+      if (Math.hypot(cx - two.cx, cy - two.cy) > 10 || Math.abs(d - two.d) > 12) two.moved = true;
       if (two.pinched || Math.abs(d - two.d) > 25) {           // 捏合缩放
         two.pinched = true;
         const s = Math.min(5, Math.max(1, two.s * d / two.d));
         const base = el.getBoundingClientRect();
-        // 以双指中心为锚点缩放，并跟随平移
         const ox = base.left - zoom.x, oy = base.top - zoom.y;
         zoom.s = s;
         zoom.x = cx - ox - (two.cx - ox - two.zx) * s / two.s;
@@ -1333,7 +1559,8 @@ for (const el of [vid, cv]) {
       } else {                                                 // 双指上下滑 = 滚轮
         wheelAcc += (two.lastY ?? cy) - cy; two.lastY = cy;
         while (Math.abs(wheelAcc) >= 20) {
-          wsSend({ type: 'mouse_move', x: (cx - el.getBoundingClientRect().left) / el.getBoundingClientRect().width, y: (cy - el.getBoundingClientRect().top) / el.getBoundingClientRect().height });
+          const pt = touchMode === 'trackpad' ? vcur : { x: (cx - el.getBoundingClientRect().left) / el.getBoundingClientRect().width, y: (cy - el.getBoundingClientRect().top) / el.getBoundingClientRect().height };
+          wsSend({ type: 'mouse_move', ...pt });
           wsSend({ type: 'wheel', dx: 0, dy: wheelAcc > 0 ? 1 : -1 });
           wheelAcc -= Math.sign(wheelAcc) * 20;
         }
@@ -1345,28 +1572,101 @@ for (const el of [vid, cv]) {
     e.preventDefault();
     clearTimeout(longTimer);
     if (dragging) { wsSend({ type: 'mouse_up', button: 'left' }); dragging = false; }
-    else if (t0 && e.touches.length === 0 && Date.now() - t0.time < 500) {   // 点按 = 左键单击
-      wsSend({ type: 'mouse_move', ...t0.p });
+    else if (two && !two.moved && e.touches.length === 0 && Date.now() - two.time < 320) { // 双指轻点 = 右键
+      wsSend({ type: 'mouse_move', ...(touchMode === 'trackpad' ? vcur : tp(e.changedTouches[0])) });
+      wsSend({ type: 'mouse_down', button: 'right' }); wsSend({ type: 'mouse_up', button: 'right' });
+      navigator.vibrate && navigator.vibrate(25);
+      hint('右键');
+    } else if (t0 && !moved && e.touches.length === 0 && Date.now() - t0.time < 450) { // 点按 = 左键单击
+      const pt = touchMode === 'trackpad' ? vcur : t0.p;
+      wsSend({ type: 'mouse_move', ...pt });
       wsSend({ type: 'mouse_down', button: 'left' }); wsSend({ type: 'mouse_up', button: 'left' });
+      lastTap = Date.now();
     }
     t0 = null;
     if (e.touches.length < 2) two = null;
   }, { passive: false });
 }
 
-// 虚拟键盘：隐藏输入框接收文字，逐字发送
+// 虚拟键盘（支持中文输入法 compositionend -> type_text）+ 快捷功能键栏（桌面 & 终端通用）
 const kin = $('#kin');
-$('#kbd').onclick = () => { kin.value = ''; kin.focus(); };
+const vkMods = new Set();
+let kinComposing = false;
+function releaseVkMods() {
+  for (const m of vkMods) wsSend({ type: 'key_up', key: m });
+  vkMods.clear();
+  document.querySelectorAll('#vkeys [data-mod]').forEach(b => b.classList.remove('on'));
+}
+$('#kbd').onclick = () => {
+  const vk = $('#vkeys');
+  vk.hidden = !vk.hidden;
+  if (!vk.hidden) {
+    if (mode === 'shell') { term && term.focus(); fit && setTimeout(() => fit.fit(), 30); }
+    else { kin.value = ''; kin.focus(); }
+  } else {
+    releaseVkMods();
+    if (mode === 'shell' && fit) setTimeout(() => fit.fit(), 30);
+  }
+};
 function tapKey(key) { wsSend({ type: 'key_down', key }); wsSend({ type: 'key_up', key }); }
+function sendShellData(s) { if (shellSid) wsSend({ type: 'shell_input', sid: shellSid, data: b64enc(s) }); }
+const SHELL_MAP = { Escape: '\x1b', Tab: '\t', ArrowUp: '\x1b[A', ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D', Delete: '\x1b[3~', Enter: '\r', Backspace: '\x7f' };
+$('#vkeys').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.vka === 'hide') { $('#vkeys').hidden = true; releaseVkMods(); if (mode === 'shell' && fit) setTimeout(() => fit.fit(), 30); return; }
+  if (b.dataset.vka === 'ime') { if (mode === 'shell') term && term.focus(); else { kin.value = ''; kin.focus(); } return; }
+  if (b.dataset.mod) {
+    const m = b.dataset.mod;
+    if (vkMods.has(m)) { vkMods.delete(m); b.classList.remove('on'); if (mode !== 'shell') wsSend({ type: 'key_up', key: m }); }
+    else { vkMods.add(m); b.classList.add('on'); if (mode !== 'shell') wsSend({ type: 'key_down', key: m }); }
+    return;
+  }
+  if (b.dataset.combo) {
+    const ch = b.dataset.combo;
+    if (mode === 'shell') { sendShellData(String.fromCharCode(ch.toUpperCase().charCodeAt(0) - 64)); return; }
+    const mod = curDev.os === 'macos' ? 'Meta' : 'Control';
+    wsSend({ type: 'key_down', key: mod }); tapKey(ch); wsSend({ type: 'key_up', key: mod });
+    return;
+  }
+  if (b.dataset.vk) {
+    const k = b.dataset.vk;
+    if (mode === 'shell') { sendShellData(SHELL_MAP[k] || ''); return; }
+    tapKey(k);
+    if (vkMods.size) releaseVkMods();
+  }
+};
+kin.addEventListener('compositionstart', () => { kinComposing = true; });
+kin.addEventListener('compositionend', e => {
+  kinComposing = false;
+  const txt = e.data || kin.value;
+  kin.value = '';
+  if (!txt) return;
+  if (mode === 'shell') sendShellData(txt);
+  else wsSend({ type: 'type_text', text: txt });
+});
 kin.addEventListener('beforeinput', e => {
+  if (kinComposing || e.isComposing) return;
   e.preventDefault();
-  if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText') for (const ch of e.data || '') tapKey(ch);
-  else if (e.inputType === 'deleteContentBackward') tapKey('Backspace');
-  else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') tapKey('Enter');
+  if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText') {
+    const txt = e.data || '';
+    if (!txt) return;
+    if (mode === 'shell') { sendShellData(vkMods.has('Control') && txt.length === 1 ? String.fromCharCode(txt.toUpperCase().charCodeAt(0) - 64) : txt); if (vkMods.size) releaseVkMods(); return; }
+    if (/[^\x20-\x7e]/.test(txt) || txt.length > 1) wsSend({ type: 'type_text', text: txt });
+    else { tapKey(txt); if (vkMods.size) releaseVkMods(); }
+  } else if (e.inputType === 'deleteContentBackward') {
+    if (mode === 'shell') sendShellData('\x7f'); else tapKey('Backspace');
+  } else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') {
+    if (mode === 'shell') sendShellData('\r'); else tapKey('Enter');
+  }
 });
 kin.addEventListener('keydown', e => {
-  const special = ['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
-  if (special.includes(e.key)) { e.preventDefault(); tapKey(e.key); }
+  if (kinComposing || e.isComposing) return;
+  const special = ['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Delete'];
+  if (special.includes(e.key)) {
+    e.preventDefault();
+    if (mode === 'shell') sendShellData(SHELL_MAP[e.key] || '');
+    else { tapKey(e.key); if (vkMods.size) releaseVkMods(); }
+  }
 });
 
 // ===== 文件传输 =====
@@ -1854,6 +2154,7 @@ async function loadMe() {
   try { me = await api('/api/me'); } catch { return; }
   $('#meName').textContent = me.user || '';
   $('#avatar').textContent = (me.user || '?').slice(0, 1).toUpperCase();
+  const mUser = $('#mUser'); if (mUser) mUser.textContent = me.user ? `${me.user}${me.domain ? ' · ' + me.domain : ''}` : '';
   $('#me').textContent = me.role === 'system' ? '系统管理员' : `${me.domain_name || me.domain} · ${ROLE[me.role] || me.role}`;
   $('#scope').textContent = me.role === 'system' ? '服务器上的全部设备（含各个域）' : `域「${me.domain_name || me.domain}」中的设备`;
   $('#domainBtn').hidden = false;
@@ -2018,10 +2319,13 @@ function renderCluster(fill) {
     try { cl = await api('/api/cluster/peers/remove', { url: b.dataset.clRm }); renderCluster(); refresh(); } catch (e) { alert(e.message); }
   });
   const self = cl.url || agentServer();
+  const invPayload = btoa(unescape(encodeURIComponent(JSON.stringify({ key: cl.key, peers: [self] })))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  $('#clInviteTok').textContent = `rdesk-cluster://${invPayload}`;
   $('#clJoinCmd').textContent = `rdesk-agent server -admin-pass 后台密码 -public-ip 本机公网IP -agent-token ${srv.agent_token || '全局令牌（可留空）'} -cluster-key ${cl.key} -node-name 节点名 -node-url ws://本机公网IP:8080 -peers ${self}`;
 }
 $('#clKeyShow').onclick = () => { const k = $('#clKey'); k.type = k.type === 'password' ? 'text' : 'password'; $('#clKeyShow').textContent = k.type === 'password' ? '显示' : '隐藏'; };
 $('#clKeyCopy').onclick = () => { copyHint($('#clKey').value, '已复制集群密钥'); };
+$('#clInviteCopy').onclick = () => { copyHint($('#clInviteTok').textContent, '已复制一键入群口令'); };
 $('#clJoinCopy').onclick = () => { copyHint($('#clJoinCmd').textContent, '已复制命令'); };
 $('#clSave').onclick = async () => {
   const body = { enabled: true, key: $('#clKey').value.trim(), name: $('#clName').value.trim(), url: $('#clUrl').value.trim() };
@@ -2049,6 +2353,33 @@ async function pollRequests() {
   reqCount = n;
 }
 setInterval(pollRequests, 10000);
+
+// ---------- Web / 移动端外观（色境）切换与 PWA theme-color 同步 ----------
+function syncMetaTheme() {
+  const m = document.querySelector('meta[name="theme-color"]');
+  if (!m) return;
+  const c = getComputedStyle(document.documentElement).getPropertyValue('--surface').trim() || '#3d6b80';
+  m.setAttribute('content', c);
+}
+function renderWebTheme() {
+  if (!window.rdeskTheme || !$('#wtRealms')) return;
+  const t = rdeskTheme.get();
+  document.querySelectorAll('#wtMode button').forEach(b => b.classList.toggle('on', b.dataset.v === t.mode));
+  $('#wtRealms').innerHTML = rdeskTheme.REALMS.map(r => `<button class="rcard${r.key === t.current ? ' on' : ''}" data-realm-preview="${r.key}" data-wt-pick="${r.key}" type="button">
+    <span class="sw" aria-hidden="true"></span><span><b>${r.name}</b><span>${r.dark ? '深色' : '浅色'} · ${r.desc.split('·')[0].trim()}</span></span></button>`).join('');
+  syncMetaTheme();
+}
+if ($('#wtMode')) {
+  $('#wtMode').onclick = e => { const b = e.target.closest('button'); if (b && window.rdeskTheme) { rdeskTheme.set({ mode: b.dataset.v }); renderWebTheme(); } };
+  $('#wtRealms').onclick = e => {
+    const b = e.target.closest('[data-wt-pick]'); if (!b || !window.rdeskTheme) return;
+    const r = rdeskTheme.find(b.dataset.wtPick), t = rdeskTheme.get();
+    rdeskTheme.set(t.mode === 'fixed' ? { fixed: r.key } : r.dark ? { dark: r.key } : { light: r.key });
+    renderWebTheme();
+  };
+  window.rdeskTheme && rdeskTheme.onChange(renderWebTheme);
+  renderWebTheme();
+}
 
 async function loadSrv() { try { srv = await api('/api/server'); } catch {} }
 Promise.all([loadMe(), loadSrv()]).then(() => { route(); return refresh(); });
