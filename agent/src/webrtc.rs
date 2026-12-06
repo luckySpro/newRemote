@@ -6,13 +6,14 @@ use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-/// 画质档位：0 = 均衡（默认），1 = 省流（低带宽/移动网络），2 = 清晰（高码率）
+/// 画质档位：0 = 均衡（默认），1 = 省流（低带宽/移动网络），2 = 清晰（高码率），3 = 智能自适应
 static QUALITY_PRESET: AtomicU8 = AtomicU8::new(0);
 
 pub fn set_quality_preset(name: &str) -> &'static str {
     let (v, label) = match name {
         "low" => (1, "low"),
         "high" => (2, "high"),
+        "auto" => (3, "auto"),
         _ => (0, "balanced"),
     };
     QUALITY_PRESET.store(v, Ordering::Relaxed);
@@ -27,6 +28,7 @@ fn preset_params(base_fps: u32, base_kbps: u32, preset: u8) -> (u32, u32, u32) {
     match preset {
         1 => (base_fps.min(15).max(1), base_kbps.min(800).max(300), 1280),
         2 => (base_fps.max(30).min(60), base_kbps.max(5000).min(12000), MAX_WIDTH),
+        3 => (base_fps.clamp(15, 30), base_kbps.clamp(1500, 3500), 1600),
         _ => (base_fps.max(1), base_kbps.max(300), MAX_WIDTH),
     }
 }

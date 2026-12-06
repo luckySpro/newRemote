@@ -2,6 +2,7 @@
 //! 设备中心（Agent 注册与在线表）、管理后台（内嵌网页）、信令转发、STUN/TURN、登录。
 //! 命令行参数、环境变量、HTTP/WS 路径与消息协议与原 Go 版 rdesk-server 保持一致。
 
+mod audit;
 mod auth;
 mod certs;
 mod cluster;
@@ -177,6 +178,8 @@ pub struct App {
     pub turn: Option<Arc<turn::TurnServer>>,
     /// 多服务器（未设置 -cluster-key 时为 None）
     pub cluster: Option<Arc<cluster::Cluster>>,
+    /// 操作审计日志（audit.jsonl）
+    pub audit: audit::AuditLog,
 }
 
 type Shared = State<Arc<App>>;
@@ -191,6 +194,9 @@ pub fn router(app: Arc<App>) -> Router {
     let admin = Router::new()
         .route("/api/devices", get(api_devices))
         .route("/api/devices/remove", post(api_device_remove))
+        .route("/api/devices/meta", post(api_device_meta))
+        .route("/api/devices/wol", post(api_device_wol))
+        .route("/api/audit", get(api_audit))
         .route("/api/server", get(api_server))
         .route("/api/ice", get(api_ice))
         .route("/api/sessions", get(api_sessions))
@@ -221,9 +227,10 @@ pub fn router(app: Arc<App>) -> Router {
         // 色境样式与脚本：登录页也要用（App 内按色境着色），不含任何数据
         .route("/theme/realms.css", get(web::serve))
         .route("/theme/realm.js", get(web::serve))
-        // PWA 清单与图标（免登录可读，方便手机端添加到主屏幕）
+        // PWA 清单、图标与 Service Worker（免登录可读，方便手机端安装到主屏幕）
         .route("/manifest.json", get(web::serve))
         .route("/icon.svg", get(web::serve))
+        .route("/sw.js", get(web::serve))
         .merge(domain_api::public_routes())
         .merge(admin)
         .with_state(app)
@@ -349,11 +356,13 @@ pub async fn run(raw: &[String]) -> i32 {
             return 1;
         }
     };
+    let audit_path = std::path::Path::new(&cfg.data).with_file_name("audit.jsonl");
     let app = Arc::new(App {
         auth,
         hub,
         turn,
         cluster,
+        audit: audit::AuditLog::open(Some(audit_path)),
         cfg,
     });
     install_cert_hook(&app);
@@ -433,6 +442,7 @@ async fn api_devices(
 }
 
 /// 活动会话（远程状态）：仅系统管理员与域所有者/管理员可看，成员看不到其他人的 IP。
+/// 启用集群时自动汇总所有已连接节点上的活动会话。
 async fn api_sessions(
     State(app): Shared,
     Extension(who): Extension<auth::Identity>,
@@ -440,7 +450,24 @@ async fn api_sessions(
     if !matches!(who.role.as_str(), "system" | "owner" | "admin") {
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": "需要管理员权限"}))).into_response();
     }
-    Json(app.hub.sessions(&who)).into_response()
+    let mut list = app.hub.sessions(&who);
+    if let Some(c) = &app.cluster {
+        list.extend(c.remote_sessions(&who));
+    }
+    Json(list).into_response()
+}
+
+/// 操作审计日志：系统管理员看全局，域管理员看本域，普通成员看本人操作。
+async fn api_audit(
+    State(app): Shared,
+    Extension(who): Extension<auth::Identity>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(100);
+    Json(app.audit.list(&who, limit)).into_response()
 }
 
 /// 连接方 IP：直连时取 TCP 对端地址；对端是本机（前面有反向代理）时取 X-Forwarded-For / X-Real-IP。
@@ -495,7 +522,111 @@ async fn api_device_remove(
             .into_response();
     }
     match app.hub.remove(&id) {
-        Ok(()) => Json(serde_json::json!({"ok": true})).into_response(),
+        Ok(()) => {
+            app.audit.record(&who.user, &domain, "", "device_remove", &id, "");
+            Json(serde_json::json!({"ok": true})).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct DeviceMetaReq {
+    id: String,
+    #[serde(default)]
+    domain: String,
+    #[serde(default)]
+    group: String,
+    #[serde(default)]
+    note: String,
+}
+
+async fn api_device_meta(
+    State(app): Shared,
+    Extension(who): Extension<auth::Identity>,
+    Json(req): Json<DeviceMetaReq>,
+) -> Response {
+    let hint = if who.is_system() {
+        req.domain
+    } else {
+        who.domain.clone()
+    };
+    let Some(id) = app.hub.resolve(&who, &hint, &req.id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "设备不存在或无权操作"})),
+        )
+            .into_response();
+    };
+    match app.hub.set_meta(&id, req.group.clone(), req.note.clone()) {
+        Ok(()) => {
+            app.audit.record(
+                &who.user,
+                &who.domain,
+                "",
+                "device_meta",
+                &id,
+                format!("分组:{} 备注:{}", req.group.trim(), req.note.trim()),
+            );
+            Json(serde_json::json!({"ok": true})).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct WolReq {
+    id: String,
+    #[serde(default)]
+    domain: String,
+    #[serde(default)]
+    mac: String,
+}
+
+async fn api_device_wol(
+    State(app): Shared,
+    Extension(who): Extension<auth::Identity>,
+    Json(req): Json<WolReq>,
+) -> Response {
+    let hint = if who.is_system() {
+        req.domain
+    } else {
+        who.domain.clone()
+    };
+    let Some(id) = app.hub.resolve(&who, &hint, &req.id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "设备不存在或无权操作"})),
+        )
+            .into_response();
+    };
+    let mac = if !req.mac.trim().is_empty() {
+        req.mac.trim().to_string()
+    } else {
+        match app.hub.mac_of(&id) {
+            Some(m) => m,
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": "该设备尚未上报网卡 MAC 地址，无法发送唤醒包"})),
+                )
+                    .into_response();
+            }
+        }
+    };
+    match audit::send_wol(&mac) {
+        Ok(()) => {
+            app.audit.record(&who.user, &who.domain, "", "wol", &id, &mac);
+            Json(serde_json::json!({"ok": true, "mac": mac})).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": e})),
@@ -844,6 +975,7 @@ async fn ws_view(
     if !who.can_see(&domain) {
         return (StatusCode::FORBIDDEN, "forbidden").into_response();
     }
+    app.audit.record(&who.user, &domain, &ip, "view_connect", &id, "");
     // 多服务器：设备不在本节点在线、而在其他节点在线 → 经节点间连接转发
     if let Some(c) = &app.cluster {
         let local = app.hub.resolve(&who, &domain, &id);

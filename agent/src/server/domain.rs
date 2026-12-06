@@ -120,6 +120,26 @@ pub struct Domain {
     /// 设备加入申请（客户端没有加入码时提交，管理员在后台批准或拒绝）；没有时不写入文件
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub join_requests: Vec<JoinRequest>,
+    /// 集群同步版本号（毫秒时间戳单调递增）；为 0 时不写入文件，兼容旧版数据
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rev: u64,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(1)
+}
+
+impl Domain {
+    pub fn touch(&mut self) {
+        self.rev = now_ms().max(self.rev.saturating_add(1));
+    }
 }
 
 pub const REQ_PENDING: &str = "pending";
@@ -227,7 +247,11 @@ struct FileFormat {
 pub struct DomainStore {
     path: Option<PathBuf>,
     domains: Mutex<BTreeMap<String, Domain>>,
+    /// 域删除墓碑（域 ID → 删除毫秒时间戳），随集群同步防“复活”
+    deleted: Mutex<BTreeMap<String, u64>>,
     clock_offset: AtomicI64, // 测试用：时钟偏移（秒）
+    /// 本地发生域变更时加一（集群跨节点同步域与账号数据）
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 pub fn rand_token(n: usize) -> String {
@@ -366,8 +390,65 @@ impl DomainStore {
         Ok(DomainStore {
             path,
             domains: Mutex::new(domains),
+            deleted: Mutex::new(BTreeMap::new()),
             clock_offset: AtomicI64::new(0),
+            changes: tokio::sync::watch::channel(0).0,
         })
+    }
+
+    pub fn watch_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// 导出全部域快照及删除墓碑（供集群节点间同步，使任意节点均可独立完成域成员登录与令牌校验）。
+    pub fn snapshot(&self) -> (Vec<Domain>, BTreeMap<String, u64>) {
+        let doms = self.domains.lock().unwrap().values().cloned().collect();
+        let dels = self.deleted.lock().unwrap().clone();
+        (doms, dels)
+    }
+
+    /// 合并来自其他集群节点的域数据与删除墓碑：按 rev/墓碑时间戳取较新版本，落盘但不再次触发广播（防环路）。
+    pub fn merge_remote(&self, incoming: Vec<Domain>, rem_deleted: BTreeMap<String, u64>) -> bool {
+        let mut ds = self.domains.lock().unwrap();
+        let mut dels = self.deleted.lock().unwrap();
+        let mut changed = false;
+        // 1. 合并删除墓碑：如果远端删除时间晚于本地域 rev，则同步删除
+        for (id, ts) in rem_deleted {
+            let cur_del = dels.get(&id).copied().unwrap_or(0);
+            if ts > cur_del {
+                dels.insert(id.clone(), ts);
+            }
+            if let Some(cur) = ds.get(&id) {
+                if ts >= cur.rev {
+                    ds.remove(&id);
+                    changed = true;
+                }
+            }
+        }
+        // 2. 合并域快照：忽略已被更新墓碑删除的旧版本
+        for d in incoming {
+            if !valid_domain_id(&d.id) {
+                continue;
+            }
+            if dels.get(&d.id).copied().unwrap_or(0) >= d.rev && d.rev > 0 {
+                continue;
+            }
+            let take = match ds.get(&d.id) {
+                None => true,
+                Some(cur) => {
+                    d.rev > cur.rev
+                        || (d.rev == cur.rev && d.users.len() > cur.users.len())
+                }
+            };
+            if take {
+                ds.insert(d.id.clone(), d);
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = self.save_disk(&ds);
+        }
+        changed
     }
 
     pub fn now(&self) -> Ts {
@@ -379,7 +460,7 @@ impl DomainStore {
         self.clock_offset.store(secs, Ordering::Relaxed);
     }
 
-    fn save(&self, domains: &BTreeMap<String, Domain>) -> Result<()> {
+    fn save_disk(&self, domains: &BTreeMap<String, Domain>) -> Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
         };
@@ -400,6 +481,12 @@ impl DomainStore {
             eprintln!("保存域数据失败：{e}");
             DomainError::Io
         })
+    }
+
+    fn save(&self, domains: &BTreeMap<String, Domain>) -> Result<()> {
+        self.save_disk(domains)?;
+        let _ = self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        Ok(())
     }
 
     /// 创建新域，注册者成为所有者。
@@ -429,6 +516,7 @@ impl DomainStore {
             invites: vec![],
             join_codes: vec![],
             join_requests: vec![],
+            rev: now_ms(),
         };
         ds.insert(id.clone(), d.clone());
         if let Err(e) = self.save(&ds) {
@@ -722,6 +810,7 @@ impl DomainStore {
         );
         d.invites[i].remaining -= 1;
         Self::prune_invites(d, now);
+        d.touch();
         self.save(&ds)?;
         Ok(role)
     }
@@ -737,6 +826,7 @@ impl DomainStore {
                 return Err(DomainError::Forbidden);
             }
             d.users.remove(user);
+            d.touch();
             Ok(())
         })?;
         self.save(&ds)
@@ -753,6 +843,7 @@ impl DomainStore {
                 return Err(DomainError::OwnerImmortal);
             }
             u.role = role.into();
+            d.touch();
             Ok(())
         })?;
         self.save(&ds)
@@ -769,6 +860,7 @@ impl DomainStore {
         let u = d.users.get_mut(user).ok_or(DomainError::NoUser)?;
         u.salt = salt;
         u.hash = hash;
+        d.touch();
         self.save(&ds)
     }
 
@@ -807,6 +899,7 @@ impl DomainStore {
             u.hash = hash;
         }
         d.users.insert(name.to_string(), u);
+        d.touch();
         self.save(&ds)?;
         Ok(name.to_string())
     }
@@ -822,6 +915,7 @@ impl DomainStore {
         let new = rand_token(24);
         let ((tok, old), mut ds) = self.with_actor(domain, actor, ROLE_ADMIN, |d, _| {
             let old = std::mem::replace(&mut d.enroll_secret, new);
+            d.touch();
             Ok((enroll_token(d), old))
         })?;
         if let Err(e) = self.save(&ds) {
@@ -930,6 +1024,8 @@ impl DomainStore {
     pub fn delete(&self, domain: &str) -> Result<()> {
         let mut ds = self.domains.lock().unwrap();
         let d = ds.remove(domain).ok_or(DomainError::NoDomain)?;
+        let ts = now_ms().max(d.rev.saturating_add(1));
+        self.deleted.lock().unwrap().insert(domain.into(), ts);
         if let Err(e) = self.save(&ds) {
             ds.insert(domain.into(), d);
             return Err(e);

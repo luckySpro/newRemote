@@ -18,7 +18,7 @@
 //! - 二进制帧：8 字节大端 bid + JPEG（被控端所在节点 → 查看端所在节点）
 //! - `tok{q,token}` → `tokr{q,domain}`：核验 Agent 注册令牌
 
-use super::hub::{DeviceView, ViewerLink};
+use super::hub::{DeviceView, SessionView, ViewerLink};
 use super::{util, App};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::HashMap;
@@ -40,6 +40,7 @@ struct Link {
     url: String,
     tx: mpsc::UnboundedSender<Frame>,
     devices: Vec<DeviceView>,
+    sessions: Vec<SessionView>,
     kick: Arc<Notify>,
     /// 对端节点支持“设备 ID + 访问密码”转发（hello 里带 pw）；旧节点不支持，不往那里转
     pw: bool,
@@ -353,6 +354,22 @@ impl Cluster {
                     let mut d = d.clone();
                     d.node = l.name.clone();
                     out.push(d);
+                }
+            }
+        }
+        out
+    }
+
+    /// 其他节点上的活动会话（按登录者权限过滤，标注所在节点名）。
+    pub fn remote_sessions(&self, who: &super::auth::Identity) -> Vec<SessionView> {
+        let ls = self.links.lock().unwrap();
+        let mut out: Vec<SessionView> = vec![];
+        for l in ls.values() {
+            for s in &l.sessions {
+                if who.can_see(&s.domain) {
+                    let mut s = s.clone();
+                    s.node = l.name.clone();
+                    out.push(s);
                 }
             }
         }
@@ -675,17 +692,34 @@ impl Cluster {
                 }
                 println!("节点已连接：{}（{}）", s("name"), s("url"));
                 app.hub.set_nodes(self.agent_nodes());
-                // 对端刚连上：发一份本节点在线设备，并告诉它本节点知道的其他节点（对端会去连没连上的）
+                let sys = super::auth::Identity { domain: String::new(), user: String::new(), role: "system".into() };
+                // 对端刚连上：发一份本节点在线设备与活动会话，并告诉它本节点知道的其他节点与域数据
                 self.send(
                     link,
                     text(
-                        serde_json::json!({"t": "presence", "devices": app.hub.online_snapshot()}),
+                        serde_json::json!({"t": "presence", "devices": app.hub.online_snapshot(), "sessions": app.hub.sessions(&sys)}),
                     ),
                 );
                 self.send(
                     link,
                     text(serde_json::json!({"t": "peers", "urls": self.agent_nodes()})),
                 );
+                let (doms, dels) = app.auth.domains.snapshot();
+                if !doms.is_empty() || !dels.is_empty() {
+                    self.send(
+                        link,
+                        text(serde_json::json!({"t": "domains", "list": doms, "deleted": dels})),
+                    );
+                }
+            }
+            "domains" => {
+                let list: Vec<super::domain::Domain> =
+                    serde_json::from_value(v["list"].clone()).unwrap_or_default();
+                let deleted: std::collections::BTreeMap<String, u64> =
+                    serde_json::from_value(v["deleted"].clone()).unwrap_or_default();
+                if !list.is_empty() || !deleted.is_empty() {
+                    app.auth.domains.merge_remote(list, deleted);
+                }
             }
             "peers" => {
                 let urls: Vec<String> =
@@ -705,12 +739,15 @@ impl Cluster {
             "presence" => {
                 let devs: Vec<DeviceView> =
                     serde_json::from_value(v["devices"].clone()).unwrap_or_default();
+                let sess: Vec<SessionView> =
+                    serde_json::from_value(v["sessions"].clone()).unwrap_or_default();
                 if let Some(l) = self.links.lock().unwrap().get_mut(&link) {
                     l.devices = devs
                         .into_iter()
                         .filter(|d| super::hub::is_device_id(&d.id))
                         .take(100_000)
                         .collect();
+                    l.sessions = sess.into_iter().take(10_000).collect();
                 }
             }
             "open" if v["pw"].as_bool() == Some(true) => self.serve_pw(app, link, bid, s("dev"), s("user"), s("ip")),
@@ -808,6 +845,7 @@ impl Cluster {
                 url: String::new(),
                 tx,
                 devices: vec![],
+                sessions: vec![],
                 kick: kick.clone(),
                 pw: false,
             },
@@ -1143,14 +1181,33 @@ impl Cluster {
         app.hub.set_nodes(self.agent_nodes());
         self.dial_configured(app);
         let c = self.clone();
-        let app = app.clone();
+        let app2 = app.clone();
         tokio::spawn(async move {
-            let mut w = app.hub.watch_presence();
+            let mut w = app2.hub.watch_presence();
+            let sys = super::auth::Identity { domain: String::new(), user: String::new(), role: "system".into() };
             while w.changed().await.is_ok() {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 w.borrow_and_update();
-                let f = serde_json::json!({"t": "presence", "devices": app.hub.online_snapshot()})
+                let f = serde_json::json!({"t": "presence", "devices": app2.hub.online_snapshot(), "sessions": app2.hub.sessions(&sys)})
                     .to_string();
+                for l in c.links.lock().unwrap().values() {
+                    let _ = l.tx.send(Frame::Text(f.clone()));
+                }
+            }
+        });
+        // 域与账号数据跨节点同步：任意节点创建/修改/删除域后 300ms 内同步到全集群
+        let c = self.clone();
+        let app3 = app.clone();
+        tokio::spawn(async move {
+            let mut w = app3.auth.domains.watch_changes();
+            while w.changed().await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                w.borrow_and_update();
+                let (doms, dels) = app3.auth.domains.snapshot();
+                if doms.is_empty() && dels.is_empty() {
+                    continue;
+                }
+                let f = serde_json::json!({"t": "domains", "list": doms, "deleted": dels}).to_string();
                 for l in c.links.lock().unwrap().values() {
                     let _ = l.tx.send(Frame::Text(f.clone()));
                 }

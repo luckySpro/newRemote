@@ -482,11 +482,117 @@ fn sanitize_view(v: &serde_json::Value) -> serde_json::Value {
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// 读取本机主网卡 MAC 地址（用于局域网 Wake-on-LAN 远程唤醒，失败时返回空字符串）。
+fn primary_mac() -> &'static str {
+    static MAC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    MAC.get_or_init(|| {
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(rd) = std::fs::read_dir("/sys/class/net") {
+                for ent in rd.flatten() {
+                    let name = ent.file_name();
+                    if name == "lo" {
+                        continue;
+                    }
+                    let path = ent.path().join("address");
+                    if let Ok(s) = std::fs::read_to_string(path) {
+                        let m = s.trim().to_ascii_lowercase();
+                        if m.len() == 17 && m != "00:00:00:00:00:00" {
+                            return m;
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            for iface in ["en0", "en1"] {
+                if let Ok(out) = std::process::Command::new("ifconfig").arg(iface).output() {
+                    let txt = String::from_utf8_lossy(&out.stdout);
+                    for line in txt.lines() {
+                        if let Some(rest) = line.trim().strip_prefix("ether ") {
+                            let m = rest.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                            if m.len() == 17 && m != "00:00:00:00:00:00" {
+                                return m;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            if let Ok(out) = std::process::Command::new("getmac")
+                .args(["/fo", "csv", "/nh"])
+                .creation_flags(0x0800_0000)
+                .output()
+            {
+                let txt = String::from_utf8_lossy(&out.stdout);
+                for line in txt.lines() {
+                    let m = line.split(',').next().unwrap_or("").trim().trim_matches('"').replace('-', ":").to_ascii_lowercase();
+                    if m.len() == 17 && m != "00:00:00:00:00:00" {
+                        return m;
+                    }
+                }
+            }
+        }
+        String::new()
+    })
+}
+
+/// 远程电源/锁屏动作（仅在允许控制且策略放行时执行）。
+fn run_power_action(action: &str) -> Result<&'static str, String> {
+    let mut cmd = match action {
+        "lock" => {
+            #[cfg(target_os = "macos")]
+            {
+                let mut c = std::process::Command::new("pmset");
+                c.arg("displaysleepnow");
+                c
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let mut c = std::process::Command::new("rundll32.exe");
+                c.arg("user32.dll,LockWorkStation");
+                c
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let mut c = std::process::Command::new("loginctl");
+                c.arg("lock-session");
+                c
+            }
+        }
+        "reboot" => {
+            #[cfg(target_os = "windows")]
+            {
+                let mut c = std::process::Command::new("shutdown");
+                c.args(["/r", "/t", "3"]);
+                c
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let mut c = std::process::Command::new("shutdown");
+                c.args(["-r", "now"]);
+                c
+            }
+        }
+        _ => return Err("不支持的电源动作".into()),
+    };
+    cmd.spawn().map_err(|e| format!("执行失败：{e}"))?;
+    Ok(match action {
+        "lock" => "已触发锁屏",
+        "reboot" => "已发送重启指令",
+        _ => "已执行",
+    })
+}
+
 /// 连接一台服务器的 /ws/agent。
 async fn connect(cfg: &Config, srv: &str, hint: &str, dev: &DeviceState) -> anyhow::Result<Ws> {
-    // pk：设备公钥，新版服务器据此签发设备证书（旧版服务器忽略）；pw=1：支持设备 ID + 访问密码连接
+    // pk：设备公钥，新版服务器据此签发设备证书（旧版服务器忽略）；pw=1：支持设备 ID + 访问密码连接；mac：主网卡 MAC（WOL）
     let url = format!(
-        "{}/ws/agent?token={}&id={}&name={}&os={}&arch={}&desktop={}&shell=1&ver={}&osver={}&uid={}&num={}&pk={}&pw=1",
+        "{}/ws/agent?token={}&id={}&name={}&os={}&arch={}&desktop={}&shell=1&ver={}&osver={}&uid={}&num={}&pk={}&pw=1&mac={}",
         srv.trim_end_matches('/'),
         enc(&cfg.token),
         enc(&cfg.id),
@@ -498,7 +604,8 @@ async fn connect(cfg: &Config, srv: &str, hint: &str, dev: &DeviceState) -> anyh
         enc(&cfg.os_version),
         enc(&dev.uid),
         enc(hint),
-        enc(&dev.public())
+        enc(&dev.public()),
+        enc(primary_mac())
     );
     Ok(tokio_tungstenite::connect_async(url).await?.0)
 }
@@ -617,11 +724,20 @@ async fn session(
                         }
                         let _ = out_tx.send(sync_display(input_tx));
                     }
-                    // 画质档位切换（low / balanced / high）
+                    // 画质档位切换（auto / low / balanced / high）
                     Some("set_quality") if cfg.desktop => {
                         let p = webrtc::set_quality_preset(v["preset"].as_str().unwrap_or("balanced"));
                         capture::request_refresh();
                         let _ = out_tx.send(serde_json::json!({"type": "quality", "preset": p}).to_string());
+                    }
+                    // 远程锁屏 / 重启（受被控策略保护）
+                    Some("power_action") if approved => {
+                        let act = v["action"].as_str().unwrap_or("");
+                        let msg = match run_power_action(act) {
+                            Ok(m) => serde_json::json!({"type": "power_result", "ok": true, "msg": m}),
+                            Err(e) => serde_json::json!({"type": "power_result", "ok": false, "msg": e}),
+                        };
+                        let _ = out_tx.send(msg.to_string());
                     }
                     Some("stop") => {
                         println!("停止推送画面");

@@ -165,6 +165,7 @@ fn local_file(path: &str) -> Option<String> {
         "/login.html" => Some("login.html".into()),
         "/manifest.json" => Some("manifest.json".into()),
         "/icon.svg" => Some("icon.svg".into()),
+        "/sw.js" => Some("sw.js".into()),
         _ if p.starts_with("/vendor/") || p.starts_with("/theme/") => {
             Some(p.trim_start_matches('/').to_string())
         }

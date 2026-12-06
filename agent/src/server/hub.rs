@@ -42,6 +42,7 @@ pub struct AgentInfo {
     pub addr: String, // 接入时的来源 IP（服务端看到的地址）
     pub pk: String,   // 新版 Agent 的设备公钥（Ed25519，base64url）：带了才签发设备证书；旧版为空
     pub pw: bool,     // Agent 支持“设备 ID + 访问密码”连接（pw=1）；旧版不支持，不给它发 pw_* 消息
+    pub mac: String,  // 本机主网卡 MAC 地址（用于局域网 Wake-on-LAN 远程唤醒）
 }
 
 impl AgentInfo {
@@ -67,6 +68,7 @@ impl AgentInfo {
             addr: String::new(),
             pk: Some(g("pk")).filter(|p| crate::cert::valid_public(p)).unwrap_or_default(),
             pw: g("pw") == "1",
+            mac: g("mac").chars().take(24).collect(),
         })
     }
 }
@@ -96,10 +98,20 @@ pub struct DeviceView {
     /// 设备支持“设备 ID + 访问密码”连接（新版 Agent）；旧版不输出
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pw: bool,
+    /// 设备分组（管理员/成员自定义，持久化在 devices.json）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    /// 设备备注（持久化在 devices.json）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// 设备主网卡 MAC 地址（用于局域网 Wake-on-LAN 唤醒）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mac: String,
 }
 
 /// 活动会话（/api/sessions）：一个查看者连着一台设备。
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
 pub struct SessionView {
     pub device_id: String,
     pub device_name: String,
@@ -114,6 +126,9 @@ pub struct SessionView {
     pub secs: u64,
     /// 查看端最近一次回报的 view_stats（通道、延时、帧率、码率、丢包等），可能为空
     pub stats: Option<serde_json::Value>,
+    /// 集群里其他节点上的会话标注所在节点名；本节点为空
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub node: String,
 }
 
 struct AgentConn {
@@ -164,6 +179,8 @@ struct Device {
     info: AgentInfo,
     key: String, // SHA-256(uid) 十六进制；旧版 Agent 为空
     domain: String,
+    group: String,
+    note: String,
     online: bool,
     last_seen: SystemTime,
     online_since: SystemTime,
@@ -203,6 +220,12 @@ struct DeviceRecord {
     last_seen: u64, // Unix 秒
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pk: String, // 设备公钥（新版 Agent）：设备被移除或换了密钥时用来吊销
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    group: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    note: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    mac: String,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -304,9 +327,12 @@ impl Hub {
                                     addr: r.addr,
                                     pk: r.pk,
                                     pw: false,
+                                    mac: r.mac,
                                 },
                                 key: r.key,
                                 domain: r.domain,
+                                group: r.group,
+                                note: r.note,
                                 online: false,
                                 last_seen: seen,
                                 online_since: seen,
@@ -359,6 +385,9 @@ impl Hub {
                 addr: d.info.addr.clone(),
                 last_seen: unix_secs(d.last_seen),
                 pk: d.info.pk.clone(),
+                group: d.group.clone(),
+                note: d.note.clone(),
+                mac: d.info.mac.clone(),
             })
             .collect();
         list.sort_by(|a, b| a.id.cmp(&b.id));
@@ -448,6 +477,9 @@ impl Hub {
                 online_since: util::rfc3339(d.online_since),
                 node: String::new(),
                 pw: d.online && d.info.pw,
+                group: d.group.clone(),
+                note: d.note.clone(),
+                mac: d.info.mac.clone(),
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -506,6 +538,7 @@ impl Hub {
                     started: util::rfc3339(v.since),
                     secs: now.duration_since(v.since).map(|e| e.as_secs()).unwrap_or(0),
                     stats: stats.map(|(s, _)| s.clone()),
+                    node: String::new(),
                 });
             }
         }
@@ -522,6 +555,30 @@ impl Hub {
             c.1 += d.online as usize;
         }
         out
+    }
+
+    /// 取设备记录的 MAC 地址（用于 Wake-on-LAN）。
+    pub fn mac_of(&self, id: &str) -> Option<String> {
+        self.devices
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|d| d.info.mac.clone())
+            .filter(|m| !m.is_empty())
+    }
+
+    /// 设置设备的分组与备注（持久化到 devices.json，并通知集群同步）。
+    pub fn set_meta(&self, id: &str, group: String, note: String) -> Result<(), &'static str> {
+        let mut ds = self.devices.lock().unwrap();
+        let Some(d) = ds.get_mut(id) else {
+            return Err("设备不存在");
+        };
+        d.group = group.trim().chars().take(32).collect();
+        d.note = note.trim().chars().take(200).collect();
+        self.save(&ds);
+        drop(ds);
+        self.bump_presence();
+        Ok(())
     }
 
     /// 从列表中移除一台离线设备（设备再次上线会重新出现，并尽量沿用原数字 ID）。
@@ -576,6 +633,8 @@ impl Hub {
             let d = ds.entry(id.clone()).or_insert_with(|| Device {
                 domain: domain.clone(),
                 key: String::new(),
+                group: String::new(),
+                note: String::new(),
                 info: AgentInfo::default(),
                 online: false,
                 last_seen: SystemTime::now(),

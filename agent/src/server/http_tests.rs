@@ -41,6 +41,7 @@ async fn env_with(allow_register: bool, hub: hub::Hub) -> Env {
         hub,
         turn: None,
         cluster: None,
+        audit: audit::AuditLog::open(None),
         cfg,
     });
     install_cert_hook(&app);
@@ -717,6 +718,7 @@ async fn env_node(name: &str, peers: &[SocketAddr]) -> Env {
         hub: hub::Hub::new(0),
         turn: None,
         cluster,
+        audit: audit::AuditLog::open(None),
         cfg,
     });
     app.cluster.as_ref().unwrap().start(&app);
@@ -846,6 +848,7 @@ async fn env_plain_node(dir: &std::path::Path) -> Env {
         hub: hub::Hub::new(0),
         turn: None,
         cluster: Some(Arc::new(c)),
+        audit: audit::AuditLog::open(None),
         cfg,
     });
     app.cluster.as_ref().unwrap().start(&app);
@@ -1240,4 +1243,47 @@ async fn password_view_cross_node() {
     next_of(&mut rx, "echo_me").await;
     assert_eq!(ws.next().await.unwrap().unwrap().to_text().unwrap(), r#"{"type":"echo"}"#);
     assert_eq!(crate::pwauth::dial(&format!("ws://{}", a.addr), &id, "nope-nope", "x").await.err().unwrap(), "ID 或密码错误");
+}
+
+/// 设备分组与备注持久化接口 + PWA 静态资源免登录访问
+#[tokio::test(flavor = "multi_thread")]
+async fn device_meta_and_pwa_routes() {
+    use serde_json::json;
+    let e = env(true).await;
+    let mut anon = Client::default();
+    assert_eq!(anon.get(e.addr, "/manifest.json").await.0, 200);
+    assert_eq!(anon.get(e.addr, "/icon.svg").await.0, 200);
+    assert_eq!(anon.get(e.addr, "/sw.js").await.0, 200);
+
+    let mut sys = admin(e.addr).await;
+    let (id, _ag) = dial_agent_uid(e.addr, "global-token", "srv-01", "u-meta-test-1234567890", "").await;
+    wait_devices(&mut sys, e.addr, 1).await;
+    let (code, v) = sys
+        .post(e.addr, "/api/devices/meta", json!({"id": id, "group": "核心机房", "note": "主库节点"}))
+        .await;
+    assert_eq!(code, 200, "{v}");
+    let (_, list) = sys.get(e.addr, "/api/devices").await;
+    assert_eq!(list[0]["group"], "核心机房");
+    assert_eq!(list[0]["note"], "主库节点");
+}
+
+/// 集群域数据跨节点同步：在节点 A 注册的域与账号自动同步到节点 B，域成员可直接登录节点 B
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_domain_replication() {
+    use serde_json::json;
+    let a = env_node("node-a", &[]).await;
+    let b = env_node("node-b", &[a.addr]).await;
+    let mut owner_a = Client::default();
+    let (code, v) = owner_a
+        .post(a.addr, "/api/register", json!({"domain": "syncdom", "name": "同步团队", "username": "alice", "password": "password123"}))
+        .await;
+    assert_eq!(code, 200, "{v}");
+    wait_for("节点 B 同步到 syncdom 域", || b.app.auth.domains.exists("syncdom")).await;
+    let mut owner_b = Client::default();
+    let (code, v) = owner_b
+        .post(b.addr, "/api/login", json!({"domain": "syncdom", "username": "alice", "password": "password123"}))
+        .await;
+    assert_eq!(code, 200, "节点 B 应能独立完成域成员登录：{v}");
+    let (code, me) = owner_b.get(b.addr, "/api/me").await;
+    assert_eq!((code, me["domain"].as_str(), me["user"].as_str()), (200, Some("syncdom"), Some("alice")));
 }

@@ -216,6 +216,37 @@
   #qualSel { appearance: none; -webkit-appearance: none; cursor: pointer; padding: 0 8px; }
   /* 触控板模式下的虚拟光环提示 */
   #rcur.touch-mode svg { width: 22px; height: 22px; filter: drop-shadow(0 2px 4px rgba(0,0,0,.6)); }
+  /* 多会话标签栏（同时控制多台设备） */
+  #sessTabs { display: flex; align-items: center; gap: 4px; padding: 4px 8px 0; background: #0f1219; border-bottom: 1px solid #232937; overflow-x: auto; scrollbar-width: none; flex-shrink: 0; }
+  #sessTabs::-webkit-scrollbar { display: none; }
+  #sessTabs .stab { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 7px 7px 0 0; border: 1px solid transparent; border-bottom: 0;
+    background: #171b24; color: #94a3b8; font-size: 12px; cursor: pointer; white-space: nowrap; max-width: 200px; }
+  #sessTabs .stab.on { background: #161a22; color: #f8fafc; border-color: #2e3545; font-weight: 600; }
+  #sessTabs .stab .sn { overflow: hidden; text-overflow: ellipsis; }
+  #sessTabs .stab .sx { border: 0; background: none; color: inherit; opacity: .65; padding: 0 2px; cursor: pointer; font-size: 14px; line-height: 1; }
+  #sessTabs .stab .sx:hover { opacity: 1; color: #f87171; }
+  #sessTabs .sadd { height: 26px; padding: 0 10px; border-radius: 6px; border: 1px dashed #334155; background: transparent; color: #94a3b8; font-size: 12px; cursor: pointer; white-space: nowrap; margin-bottom: 4px; }
+  #sessTabs .sadd:hover { border-color: #60a5fa; color: #fff; }
+  #extraFrames { flex: 1; display: flex; min-height: 0; position: relative; }
+  #extraFrames iframe { width: 100%; height: 100%; border: 0; background: #0b0d12; }
+  #addTabMenu { position: fixed; top: 40px; left: 12px; z-index: 35; width: min(320px, calc(100vw - 24px)); max-height: 60vh; overflow-y: auto;
+    background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,.45); padding: 8px; }
+  #addTabMenu .am-it { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px; }
+  #addTabMenu .am-it:hover { background: var(--hover-bg, rgba(0,0,0,.05)); }
+  #addTabMenu .am-nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-size: 13px; }
+  #resumePill { position: fixed; right: 16px; bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 18;
+    display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; border-radius: 20px; border: 0;
+    background: var(--pri); color: var(--on-accent, #fff); font-weight: 600; font-size: 13px; cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.28); }
+  @media (max-width: 760px) { html:not(.app) #resumePill { bottom: calc(74px + env(safe-area-inset-bottom)); } }
+  .embed #app, .embed #sessTabs, .embed #back, .embed #minBtn { display: none !important; }
+  .dev-note { font-size: 12px; color: var(--sub); background: var(--inset, #f4f6fa); padding: 5px 8px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tag.grp { background: color-mix(in srgb, var(--pri) 14%, var(--panel)); color: var(--pri); }
+  .modal-mask { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.48); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .modal-card { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 20px; width: min(380px, 100%); box-shadow: 0 16px 40px rgba(0,0,0,.35); display: flex; flex-direction: column; gap: 12px; }
+  .modal-card h3 { margin: 0; font-size: 16px; }
+  .modal-card label { display: block; font-size: 12px; color: var(--sub); margin-bottom: 4px; }
+  .modal-card input, .modal-card textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--field-line, var(--line)); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; }
+  .modal-card textarea { min-height: 72px; resize: vertical; }
   .sec .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
   .twocol { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
   .twocol > .sec { margin-bottom: 16px; }
@@ -532,6 +563,7 @@
         <div class="search"><svg><use href="#i-search"/></svg><input class="ipt" id="q" placeholder="搜索名称、ID、系统…" autocomplete="off"></div>
         <div class="seg" id="fStatus"><button data-v="all" class="on">全部</button><button data-v="online">在线</button><button data-v="fav">常用</button><button data-v="lan" id="fLanBtn" hidden>附近直连</button><button data-v="offline">离线</button><button data-v="recent">最近</button></div>
         <select class="ipt" id="fOs"><option value="">全部系统</option><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option></select>
+        <select class="ipt" id="fGroup" hidden><option value="">全部分组</option></select>
         <select class="ipt" id="fDom" hidden><option value="">全部域</option></select>
         <span class="spacer"></span>
         <div class="seg" id="fView"><button data-v="grid" class="on" title="卡片"><svg><use href="#i-grid"/></svg></button><button data-v="rows" title="列表"><svg><use href="#i-rows"/></svg></button></div>
@@ -616,11 +648,28 @@
   </main>
 </div>
 
+<button id="resumePill" type="button" hidden></button>
+<div class="modal-mask" id="metaModal" hidden>
+  <form class="modal-card" id="metaForm" autocomplete="off">
+    <h3 id="metaTitle">设备分组与备注</h3>
+    <div><label for="metaGroup">分组（可选，如 生产服务器 / 办公室 / 家用）</label><input id="metaGroup" maxlength="32" placeholder="输入或选择分组名" list="grpList"><datalist id="grpList"></datalist></div>
+    <div><label for="metaNote">备注（可选，支持搜索，跨端同步）</label><textarea id="metaNote" maxlength="200" placeholder="记录用途、机房位置、负责人等信息"></textarea></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn" type="button" id="metaCancel">取消</button>
+      <button class="btn pri" type="submit" id="metaSave">保存</button>
+    </div>
+  </form>
+</div>
+
 <section id="session" hidden>
+  <div id="sessTabs" hidden></div>
+  <div id="addTabMenu" hidden></div>
   <div id="bar">
-    <button class="btn" id="back" title="返回设备列表"><svg><use href="#i-back"/></svg><span class="lbl">设备</span></button>
+    <button class="btn" id="back" title="断开并返回设备列表"><svg><use href="#i-back"/></svg><span class="lbl">设备</span></button>
+    <button class="btn" id="minBtn" title="保持连接在后台，返回设备列表"><span class="lbl">后台</span></button>
     <span id="title">未连接</span><span id="mode" hidden></span><span id="stat"></span>
     <span class="spacer"></span>
+    <button class="btn pri" id="reconnBtn" hidden title="重新连接">重连</button>
     <button class="btn" id="netBtn" hidden title="连接信息"><span class="sig" id="netBars"><i></i><i></i><i></i><i></i></span><span class="rt" id="netRtt">—</span></button>
     <select class="btn" id="qualSel" hidden title="画质档位">
       <option value="balanced">均衡</option>
@@ -628,6 +677,7 @@
       <option value="high">清晰</option>
     </select>
     <select class="btn" id="dispSel" hidden title="切换显示器"></select>
+    <button class="btn" id="shotBtn" hidden title="保存当前画面截图">截图</button>
     <button class="btn" id="touchModeBtn" hidden title="切换直触 / 触控板模式"><svg><use href="#i-touch"/></svg><span class="lbl">触控板</span></button>
     <button class="btn" id="fileBtn" hidden title="文件传输"><svg><use href="#i-folder"/></svg><span class="lbl">文件</span></button>
     <button class="btn" id="clipBtn" hidden title="剪贴板、输入文字、组合键"><svg><use href="#i-clip"/></svg><span class="lbl">剪贴板</span></button>
@@ -686,6 +736,7 @@
     <div id="term" hidden></div>
     <div id="rcur" hidden><svg viewBox="0 0 20 20"><path d="M2.5 1.5v15l4-3.7 2.6 5.8 2.6-1.1-2.5-5.7h5.3z" fill="#fff" stroke="#111" stroke-width="1.3" stroke-linejoin="round"/></svg></div>
   </div>
+  <div id="extraFrames" hidden></div>
   <div id="vkeys" hidden role="toolbar" aria-label="快捷功能键">
     <button type="button" data-vk="Escape">Esc</button>
     <button type="button" data-vk="Tab">Tab</button>
@@ -729,14 +780,16 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('rdesk.' + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('rdesk.' + k, JSON.stringify(v)); } catch {} },
 };
-const filt = { q: '', status: 'all', os: '', dom: '', view: store.get('view', 'grid') };
+const filt = { q: '', status: 'all', os: '', group: '', dom: '', view: store.get('view', 'grid') };
+const isEmbed = new URLSearchParams(location.search).get('embed') === '1';
+if (isEmbed) document.documentElement.classList.add('embed');
 
 // ===== rdesk 桌面 App 内：筛选、搜索、快速连接并入工具栏；设备表格右侧加详情栏；底部状态栏 =====
 const isApp = document.documentElement.classList.contains('app');
 let selId = null;
 if (isApp) {
   const head = $('#pgDevices .page-head');
-  head.append($('#pgDevices .search'), $('#fStatus'), $('#fOs'), $('#fDom'), $('#qcForm'), $('#qcErr'));
+  head.append($('#pgDevices .search'), $('#fStatus'), $('#fOs'), $('#fGroup'), $('#fDom'), $('#qcForm'), $('#qcErr'));
   $('#qcId').placeholder = '输入设备 ID 连接';
   const split = document.createElement('div');
   split.className = 'split';
@@ -792,9 +845,13 @@ function renderInsp(d) {
     <dl><dt>状态</dt><dd>${d.online ? '在线 · 上线于 ' + ago(d.online_since) : '离线 · 最后在线 ' + ago(d.last_seen)}</dd>
       <dt>系统</dt><dd>${osName(d)}</dd><dt>版本</dt><dd>${d.version ? 'v' + esc(d.version) : '—'}</dd>
       <dt>IP</dt><dd class="mono">${esc(d.addr || '—')}</dd>
-      ${d.domain ? `<dt>所属域</dt><dd>${esc(d.domain)}</dd>` : ''}${d.node ? `<dt>节点</dt><dd>${esc(d.node)}</dd>` : ''}${d.viewers ? `<dt>查看中</dt><dd>${d.viewers} 人</dd>` : ''}</dl>`;
+      ${d.group ? `<dt>分组</dt><dd>${esc(d.group)}</dd>` : ''}${d.note ? `<dt>备注</dt><dd>${esc(d.note)}</dd>` : ''}
+      ${d.domain ? `<dt>所属域</dt><dd>${esc(d.domain)}</dd>` : ''}${d.node ? `<dt>节点</dt><dd>${esc(d.node)}</dd>` : ''}${d.viewers ? `<dt>查看中</dt><dd>${d.viewers} 人</dd>` : ''}</dl>
+    <div style="padding:0 16px 14px"><button class="btn sm" data-edit-meta type="button" style="width:100%;justify-content:center">编辑分组 / 备注</button></div>`;
   P.querySelectorAll('[data-k]').forEach(b => b.onclick = () => connect(d.id, d.name, b.dataset.k, d.domain));
   P.querySelector('[data-copy]').onclick = () => { copyHint(d.id, '已复制设备 ID'); };
+  const em = P.querySelector('[data-edit-meta]');
+  if (em) em.onclick = () => openMetaModal(d);
   const rm = P.querySelector('[data-rm]');
   if (rm) rm.onclick = async () => {
     if (!confirm(`从列表移除 ${d.name || d.id}？设备再次上线时会重新出现；要彻底移除请在设备上运行 rdesk-agent uninstall。`)) return;
@@ -860,6 +917,12 @@ function render() {
   if (page === 'overview') renderOverview();
   if (page === 'clients') renderClients();
   $('#qcList').innerHTML = devices.filter(d => d.online).map(d => `<option value="${esc(fmtId(d.id))}">${esc(d.name)}</option>`).join('');
+  // 分组筛选列表与自动补全
+  const groups = [...new Set(devices.map(d => d.group || '').filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh'));
+  const curGrp = $('#fGroup').value;
+  $('#fGroup').innerHTML = '<option value="">全部分组</option>' + groups.map(g => `<option value="${esc(g)}" ${g === curGrp ? 'selected' : ''}>${esc(g)}</option>`).join('');
+  $('#fGroup').hidden = !groups.length;
+  $('#grpList').innerHTML = groups.map(g => `<option value="${esc(g)}">`).join('');
   // 系统管理员按域筛选
   if (me.role === 'system') {
     const doms = [...new Set(devices.map(d => d.domain || ''))].sort();
@@ -885,11 +948,11 @@ function render() {
     return;
   }
   let list = devices.filter(d =>
-    (!q || [d.name, d.host, d.os, OS[d.os], d.arch, d.domain].some(v => String(v || '').toLowerCase().includes(q)) || (/^\d+$/.test(qd) && d.id.includes(qd))) &&
+    (!q || [d.name, d.host, d.os, OS[d.os], d.arch, d.domain, d.group, d.note].some(v => String(v || '').toLowerCase().includes(q)) || (/^\d+$/.test(qd) && d.id.includes(qd))) &&
     (filt.status !== 'online' || d.online) && (filt.status !== 'offline' || !d.online) &&
     (filt.status !== 'fav' || favs.includes(d.id)) &&
     (filt.status !== 'recent' || recent.includes(d.id)) &&
-    (!filt.os || d.os === filt.os) && (!filt.dom || (d.domain || '') === filt.dom));
+    (!filt.os || d.os === filt.os) && (!filt.group || (d.group || '') === filt.group) && (!filt.dom || (d.domain || '') === filt.dom));
   // 在线优先、收藏置顶；“最近”按最近连接时间排序
   list.sort((a, b) => filt.status === 'recent' ? recent.indexOf(a.id) - recent.indexOf(b.id)
     : (b.online - a.online) || (favs.includes(b.id) - favs.includes(a.id)) || String(a.name || a.id).localeCompare(String(b.name || b.id), 'zh'));
@@ -901,6 +964,7 @@ function render() {
     const tags = [
       `<span class="tag ${d.online ? 'on' : ''}">${d.online ? '在线' : '离线'}</span>`,
       peer ? `<span class="tag lan" title="已通过证书互验，可局域网直连">${esc(peer.via || '局域网')}直连</span>` : '',
+      d.group ? `<span class="tag grp">${esc(d.group)}</span>` : '',
       `<span class="tag">${esc(OS[d.os] || d.os || '未知')}${d.arch ? ' · ' + esc(d.arch) : ''}</span>`,
       me.role === 'system' && d.domain ? `<span class="tag dom">${esc(d.domain)}</span>` : '',
       d.node ? `<span class="tag" title="设备连在集群里的其他服务器上">节点 ${esc(d.node)}</span>` : '',
@@ -908,24 +972,32 @@ function render() {
       d.online && !d.desktop ? '<span class="tag warn">无桌面</span>' : '',
       isOld(d.version) ? `<span class="tag old" title="服务器版本 ${esc(srv.version)}">待升级</span>` : '',
     ].join('');
+    const noteHtml = d.note ? `<div class="dev-note" title="${esc(d.note)}">${esc(d.note)}</div>` : '';
     const meta = `<div class="meta">${d.version ? `<span>v${esc(d.version)}</span>` : ''}${d.addr ? `<span>IP ${esc(d.addr)}</span>` : ''}<span>${d.online ? '上线于 ' + ago(d.online_since) : '最后在线 ' + ago(d.last_seen)}</span></div>`;
     const acts = d.online
       ? (d.desktop ? `<button class="btn pri sm" data-k="desktop">${icon('monitor')}远程桌面</button>` : '') +
-        (d.shell ? `<button class="btn sm" data-k="shell">${icon('term')}终端</button>` : '')
-      : canManage(d) ? `<span class="spacer">设备离线</span><button class="btn sm danger" data-rm-dev="${esc(d.id)}" title="从列表移除">${icon('trash')}移除</button>` : '<span>设备离线</span>';
+        (d.shell ? `<button class="btn sm" data-k="shell">${icon('term')}终端</button>` : '') +
+        `<button class="btn sm" data-meta="${esc(d.id)}" title="设置分组与备注" style="flex:0 0 auto;padding:0 8px">备注</button>`
+      : (canManage(d) ? `<span class="spacer">设备离线</span><button class="btn sm" data-meta="${esc(d.id)}" style="flex:0 0 auto;padding:0 8px">备注</button><button class="btn sm danger" data-rm-dev="${esc(d.id)}" title="从列表移除">${icon('trash')}移除</button>` : `<span class="spacer">设备离线</span><button class="btn sm" data-meta="${esc(d.id)}" style="flex:0 0 auto;padding:0 8px">备注</button>`);
     return `<div class="dev ${d.online ? '' : 'off'}" data-id="${esc(d.id)}" data-name="${esc(d.name)}" data-domain="${esc(d.domain)}">
       <div class="dev-h"><div class="osic ${esc(d.os)}">${icon(d.os === 'linux' ? 'term' : 'monitor')}<span class="dot ${d.online ? 'on' : ''}"></span></div>
         <div class="dev-t"><div class="nm" title="${esc(d.name || d.id)}">${esc(d.name || d.id)}</div>
           <div class="id">ID ${esc(fmtId(d.id))}<button class="copy" data-copy="${esc(d.id)}" title="复制 ID">${icon('copy')}</button></div></div>
         <button class="fav-btn ${isFav ? 'on' : ''}" data-fav="${esc(d.id)}" title="${isFav ? '取消常用' : '设为常用（置顶）'}" type="button">${icon('star')}</button></div>
       <div class="tags">${tags}</div>
+      ${noteHtml}
       ${meta}
       <div class="acts">${acts}</div>
     </div>`;
   }).join('');
-  L.querySelectorAll('.dev .acts button').forEach(b => {
+  L.querySelectorAll('.dev .acts button[data-k]').forEach(b => {
     const el = b.closest('.dev');
     b.onclick = e => { e.stopPropagation(); connect(el.dataset.id, el.dataset.name, b.dataset.k, el.dataset.domain); };
+  });
+  L.querySelectorAll('[data-meta]').forEach(b => b.onclick = e => {
+    e.stopPropagation();
+    const d = devices.find(x => x.id === b.dataset.meta);
+    if (d) openMetaModal(d);
   });
   L.querySelectorAll('[data-fav]').forEach(b => b.onclick = e => { e.stopPropagation(); toggleFav(b.dataset.fav); });
   L.querySelectorAll('[data-rm-dev]').forEach(b => b.onclick = async () => {
@@ -1208,16 +1280,18 @@ function connect(id, name, kind = 'desktop', domain = '', ticket = '') {
   $('#title').textContent = name || id;
   const begin = () => {
     $('#close').hidden = false;
+    $('#reconnBtn').hidden = true;
     $('#fileBtn').hidden = false;
     $('#bar').hidden = false; $('#barFab').hidden = true;
     if (kind === 'shell') {
       $('#kbd').hidden = !isTouch;
       $('#vkeys').hidden = !isTouch;
-      $('#clipBtn').hidden = true; $('#qualSel').hidden = true; $('#touchModeBtn').hidden = true;
+      $('#clipBtn').hidden = true; $('#qualSel').hidden = true; $('#touchModeBtn').hidden = true; $('#shotBtn').hidden = true;
       return startShell();
     }
     $('#clipBtn').hidden = false;
     $('#qualSel').hidden = false;
+    $('#shotBtn').hidden = false;
     $('#touchModeBtn').hidden = !isTouch;
     $('#kbd').hidden = !isTouch;
     $('#vkeys').hidden = true;
@@ -1286,10 +1360,11 @@ function connect(id, name, kind = 'desktop', domain = '', ticket = '') {
   ws.onclose = () => {
     if (ws !== sock) return;   // 已主动断开或已换到别的设备
     $('#title').textContent = (name || id) + '（已断开）';
-    $('#close').hidden = true; $('#kbd').hidden = true; $('#vkeys').hidden = true; $('#qualSel').hidden = true; $('#touchModeBtn').hidden = true; $('#bar').hidden = false; $('#barFab').hidden = true; $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true; $('#fileBtn').hidden = true; $('#filePanel').hidden = true; resetFiles();
+    $('#close').hidden = true; $('#reconnBtn').hidden = !!ticket; $('#shotBtn').hidden = true; $('#kbd').hidden = true; $('#vkeys').hidden = true; $('#qualSel').hidden = true; $('#touchModeBtn').hidden = true; $('#bar').hidden = false; $('#barFab').hidden = true; $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true; $('#fileBtn').hidden = true; $('#filePanel').hidden = true; resetFiles();
     if (mode !== 'shell') { setMode(''); $('#emptyTxt').textContent = kickMsg || '连接已断开'; $('#empty').querySelector('.spin').hidden = true; }
     if (kickMsg) hint(kickMsg);
   };
+  if (!isEmbed) { primaryMeta = { id, name: name || id, kind, domain }; activeTab = 'main'; renderSessTabs(); }
 }
 
 function startDesktop() {
@@ -1299,7 +1374,7 @@ function startDesktop() {
 function disconnect() {
   if (mode === 'webrtc' || mode === 'jpeg') wsSend({ type: 'release_all' });
   stopShell();
-  $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true; $('#fileBtn').hidden = true; $('#filePanel').hidden = true; $('#qualSel').hidden = true; $('#touchModeBtn').hidden = true; $('#vkeys').hidden = true; $('#bar').hidden = false; $('#barFab').hidden = true; resetFiles();
+  $('#clipBtn').hidden = true; $('#clipPanel').hidden = true; $('#dispSel').hidden = true; $('#fileBtn').hidden = true; $('#filePanel').hidden = true; $('#qualSel').hidden = true; $('#shotBtn').hidden = true; $('#reconnBtn').hidden = true; $('#touchModeBtn').hidden = true; $('#vkeys').hidden = true; $('#bar').hidden = false; $('#barFab').hidden = true; resetFiles();
   clearTimeout(fallbackTimer);
   if (pc) { pc.close(); pc = null; }
   if (ws) { const w = ws; ws = null; w.close(); }
@@ -1308,7 +1383,21 @@ function disconnect() {
   setMode('');
   liveReset();
 }
-function leave() { disconnect(); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); $('#session').hidden = true; refresh(); }
+function leave() {
+  disconnect();
+  if (!isEmbed) {
+    primaryMeta = null;
+    while (extraTabs.length) { extraTabs.pop().frame.remove(); }
+    $('#addTabMenu').hidden = true;
+    $('#extraFrames').hidden = true;
+    $('#stage').hidden = false;
+    $('#sessTabs').hidden = true;
+  }
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  $('#session').hidden = true;
+  updateResumePill();
+  refresh();
+}
 $('#close').onclick = leave;
 $('#back').onclick = leave;
 $('#fs').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('#session').requestFullscreen?.().catch(() => {});
@@ -2381,9 +2470,165 @@ if ($('#wtMode')) {
   renderWebTheme();
 }
 
+// ---------- 设备分组与备注编辑弹窗 ----------
+let metaTarget = null;
+function openMetaModal(d) {
+  metaTarget = d;
+  $('#metaTitle').textContent = `分组与备注 · ${d.name || d.id}`;
+  $('#metaGroup').value = d.group || '';
+  $('#metaNote').value = d.note || '';
+  $('#metaModal').hidden = false;
+  $('#metaGroup').focus();
+}
+$('#metaCancel').onclick = () => { $('#metaModal').hidden = true; metaTarget = null; };
+$('#metaModal').onclick = e => { if (e.target === $('#metaModal')) { $('#metaModal').hidden = true; metaTarget = null; } };
+$('#metaForm').onsubmit = async e => {
+  e.preventDefault();
+  if (!metaTarget) return;
+  $('#metaSave').disabled = true;
+  try {
+    await api('/api/devices/meta', { id: metaTarget.id, domain: metaTarget.domain || '', group: $('#metaGroup').value.trim(), note: $('#metaNote').value.trim() });
+    $('#metaModal').hidden = true; metaTarget = null;
+    hint('已保存分组与备注');
+    refresh();
+  } catch (err) { alert(err.message); }
+  $('#metaSave').disabled = false;
+};
+$('#fGroup').onchange = e => { filt.group = e.target.value; render(); };
+
+// ---------- 多设备多标签页同时控制 + 后台最小化 + 一键截图 + 重连 ----------
+let primaryMeta = null;
+const extraTabs = []; // { key, id, name, kind, domain, frame }
+let activeTab = 'main';
+function updateResumePill() {
+  const n = (ws ? 1 : 0) + extraTabs.length;
+  const p = $('#resumePill');
+  p.hidden = !($('#session').hidden && n > 0);
+  if (!p.hidden) p.textContent = `返回进行中的会话（${n} 台设备）`;
+}
+function switchTab(key) {
+  activeTab = key;
+  const isMain = key === 'main';
+  $('#bar').hidden = !isMain;
+  $('#stage').hidden = !isMain;
+  $('#extraFrames').hidden = isMain;
+  if (!isMain) { $('#barFab').hidden = true; $('#vkeys').hidden = true; }
+  for (const t of extraTabs) t.frame.hidden = t.key !== key;
+  renderSessTabs();
+}
+function renderSessTabs() {
+  if (isEmbed) return;
+  const bar = $('#sessTabs');
+  const hasAny = !!primaryMeta || extraTabs.length > 0;
+  bar.hidden = !hasAny;
+  if (!hasAny) return;
+  const items = [];
+  if (primaryMeta) {
+    items.push(`<div class="stab${activeTab === 'main' ? ' on' : ''}" data-stab="main"><span class="sn">${esc(primaryMeta.name)} (${primaryMeta.kind === 'shell' ? '终端' : '桌面'})</span></div>`);
+  }
+  for (const t of extraTabs) {
+    items.push(`<div class="stab${activeTab === t.key ? ' on' : ''}" data-stab="${t.key}"><span class="sn">${esc(t.name)} (${t.kind === 'shell' ? '终端' : '桌面'})</span><button class="sx" type="button" data-sclose="${t.key}" title="关闭此会话">×</button></div>`);
+  }
+  items.push(`<button class="sadd" type="button" id="addTabBtn">+ 新建会话</button>`);
+  bar.innerHTML = items.join('');
+  updateResumePill();
+}
+function openExtraTab(d, kind) {
+  const key = 't_' + rnd();
+  const u = new URL(location.href);
+  u.search = `?embed=1&cid=${encodeURIComponent(d.id)}&cname=${encodeURIComponent(d.name || d.id)}&ckind=${encodeURIComponent(kind)}&cdom=${encodeURIComponent(d.domain || '')}`;
+  u.hash = '';
+  const frame = document.createElement('iframe');
+  frame.src = u.toString();
+  frame.allow = 'fullscreen; clipboard-read; clipboard-write';
+  $('#extraFrames').appendChild(frame);
+  extraTabs.push({ key, id: d.id, name: d.name || d.id, kind, domain: d.domain || '', frame });
+  $('#addTabMenu').hidden = true;
+  switchTab(key);
+}
+$('#sessTabs').onclick = e => {
+  const cl = e.target.closest('[data-sclose]');
+  if (cl) {
+    e.stopPropagation();
+    const idx = extraTabs.findIndex(t => t.key === cl.dataset.sclose);
+    if (idx >= 0) {
+      extraTabs[idx].frame.remove();
+      extraTabs.splice(idx, 1);
+      if (activeTab === cl.dataset.sclose) switchTab(extraTabs.length ? extraTabs[extraTabs.length - 1].key : 'main');
+      else renderSessTabs();
+    }
+    return;
+  }
+  if (e.target.closest('#addTabBtn')) {
+    const m = $('#addTabMenu');
+    m.hidden = !m.hidden;
+    if (!m.hidden) {
+      const online = devices.filter(d => d.online && (d.desktop || d.shell));
+      m.innerHTML = online.length
+        ? online.map(d => `<div class="am-it"><span class="am-nm">${esc(d.name || d.id)}${d.group ? ` <span class="muted">· ${esc(d.group)}</span>` : ''}</span>
+            ${d.desktop ? `<button class="btn sm pri" type="button" data-add-id="${esc(d.id)}" data-add-k="desktop">桌面</button>` : ''}
+            ${d.shell ? `<button class="btn sm" type="button" data-add-id="${esc(d.id)}" data-add-k="shell">终端</button>` : ''}</div>`).join('')
+        : '<div class="muted" style="padding:12px;text-align:center">暂无其他在线设备</div>';
+    }
+    return;
+  }
+  const tab = e.target.closest('[data-stab]');
+  if (tab) { $('#addTabMenu').hidden = true; switchTab(tab.dataset.stab); }
+};
+$('#addTabMenu').onclick = e => {
+  const b = e.target.closest('[data-add-id]');
+  if (!b) return;
+  const d = devices.find(x => x.id === b.dataset.addId);
+  if (d) openExtraTab(d, b.dataset.addK);
+};
+$('#minBtn').onclick = () => {
+  $('#addTabMenu').hidden = true;
+  $('#session').hidden = true;
+  updateResumePill();
+  hint('会话保持在后台运行');
+};
+$('#resumePill').onclick = () => {
+  $('#session').hidden = false;
+  updateResumePill();
+  if (activeTab === 'main' && mode === 'shell' && fit) setTimeout(() => fit.fit(), 30);
+};
+$('#reconnBtn').onclick = () => {
+  if (curDev && curDev.id) connect(curDev.id, primaryMeta?.name || curDev.id, curDev.kind || 'desktop', curDev.domain || '');
+};
+$('#shotBtn').onclick = () => {
+  const src = mode === 'webrtc' ? vid : mode === 'jpeg' ? cv : null;
+  if (!src) return hint('当前无画面可截图');
+  const w = src.videoWidth || src.width, h = src.videoHeight || src.height;
+  if (!w || !h) return hint('画面尚未就绪');
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  c.getContext('2d').drawImage(src, 0, 0, w, h);
+  c.toBlob(b => {
+    if (!b) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(b);
+    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    a.download = `rdesk-${(primaryMeta?.name || curDev.id || 'screen').replace(/[^\w\u4e00-\u9fa5-]/g, '_')}-${ts}.png`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    hint('已保存截图');
+  }, 'image/png');
+};
+
+// 注册 PWA Service Worker（浏览器/移动端可安装到主屏幕）
+if (!isApp && !isEmbed && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
 async function loadSrv() { try { srv = await api('/api/server'); } catch {} }
-Promise.all([loadMe(), loadSrv()]).then(() => { route(); return refresh(); });
-setInterval(() => { if ($('#session').hidden) refresh(); }, 3000);
+if (isEmbed) {
+  const p = new URLSearchParams(location.search);
+  Promise.all([loadMe(), loadSrv()]).then(() => {
+    connect(p.get('cid') || '', p.get('cname') || p.get('cid') || '', p.get('ckind') || 'desktop', p.get('cdom') || '');
+  });
+} else {
+  Promise.all([loadMe(), loadSrv()]).then(() => { route(); return refresh(); });
+  setInterval(() => { if ($('#session').hidden) refresh(); }, 3000);
+}
 </script>
 <footer id="appSb" aria-label="状态栏"></footer>
 </body>
