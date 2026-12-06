@@ -40,7 +40,8 @@
   /* 内容区 */
   .content { flex: 1; display: flex; min-height: 0; }
   .page { flex: 1; min-width: 0; overflow: auto; padding: 20px 24px 28px; display: flex; flex-direction: column; gap: 16px; }
-  .hero { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: 0 1px 3px var(--shadow); }
+  .page > * { flex-shrink: 0; }
+  .hero { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: 0 1px 3px var(--shadow); flex-shrink: 0; }
   .hero-top { display: grid; grid-template-columns: 1.2fr 1fr; }
   .hero-col { padding: 16px 20px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   .hero-col + .hero-col { border-left: 1px solid var(--line); }
@@ -64,7 +65,8 @@
   .ch b { font-size: 12.5px; color: var(--text-2); font-weight: 600; }
   .row { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 14px; border-bottom: 1px solid var(--line); }
   .row:last-child { border-bottom: 0; }
-  .row .k { width: 88px; color: var(--text-2); flex-shrink: 0; font-size: 12.5px; }
+  .row .k { width: 92px; color: var(--text-2); flex-shrink: 0; font-size: 12.5px; overflow-wrap: anywhere; word-break: break-word; }
+  .sect.full .row .k { width: 168px; }
   .row .v { flex: 1; min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
   .ok { color: var(--ok); font-weight: 600; } .err { color: var(--danger); } .na { color: var(--text-3); }
   .st { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ok); }
@@ -516,7 +518,7 @@ function rdeskShow(p, tab) {
   $('#subtitle').hidden = set; $('#setTabs').hidden = !set;
   $('#directTop').hidden = set;
   $('#hostTop').hidden = set || !(desk && hostSnap?.supported);
-  $('#toggle-setup').hidden = set || !desk; $('#back').hidden = !set || inApp;
+  $('#toggle-setup').hidden = set || !desk || inApp; $('#back').hidden = !set || inApp;
   if (set) showTab(tab || 'look');
 }
 function showTab(t) {
