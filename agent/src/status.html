@@ -40,25 +40,31 @@
   /* 内容区 */
   .content { flex: 1; display: flex; min-height: 0; }
   .page { flex: 1; min-width: 0; overflow: auto; padding: 20px 24px 28px; display: flex; flex-direction: column; gap: 16px; }
-  .hero { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; display: flex; align-items: center; gap: 24px; flex-wrap: wrap; box-shadow: 0 1px 2px var(--shadow); }
-  .hero .idb { display: flex; flex-direction: column; gap: 6px; min-width: 260px; }
+  .hero { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: 0 1px 3px var(--shadow); }
+  .hero-top { display: grid; grid-template-columns: 1.2fr 1fr; }
+  .hero-col { padding: 16px 20px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .hero-col + .hero-col { border-left: 1px solid var(--line); }
+  .hero-bar { display: flex; align-items: center; gap: 8px; padding: 9px 18px; background: var(--inset); border-top: 1px solid var(--line); flex-wrap: wrap; }
   .lab { font-size: 12px; color: var(--text-3); }
-  .did { display: flex; align-items: center; gap: 10px; }
-  .did b { font: 600 30px/1.1 var(--font-mono); letter-spacing: 2px; color: var(--kpi); font-variant-numeric: tabular-nums; user-select: all; }
+  .did { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .did b { font: 600 28px/1.1 var(--font-mono); letter-spacing: 2px; color: var(--kpi); font-variant-numeric: tabular-nums; user-select: all; }
   .seal { width: 4px; height: 26px; border-radius: 2px; background: var(--mark); flex-shrink: 0; }
-  .chips { display: flex; gap: 8px; flex-wrap: wrap; flex: 1; align-items: center; }
-  .pill, .tag { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: 11px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .pill, .tag { display: inline-flex; align-items: center; gap: 6px; height: 23px; padding: 0 9px; border-radius: 12px; font-size: 12px; font-weight: 600; white-space: nowrap; }
   .pill i, .st i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .ok-t { background: var(--ok-bg); color: var(--ok); }
   .warn-t { background: var(--warn-bg); color: var(--warn); }
   .bad-t { background: var(--danger-bg); color: var(--danger); }
-  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
-  .sect { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-  .sect h3 { margin: 0 4px; font-size: 12px; color: var(--text-3); font-weight: 600; letter-spacing: .5px; display: flex; align-items: center; gap: 8px; }
-  .box { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-  .row { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 6px 14px; border-bottom: 1px solid var(--line); }
+  .neu-t { background: var(--surface); border: 1px solid var(--line); color: var(--text-2); font-weight: 500; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: stretch; }
+  .sect { display: flex; flex-direction: column; min-width: 0; }
+  .sect.full { grid-column: 1 / -1; }
+  .sect > h3 { margin: 0 0 6px 4px; font-size: 12px; color: var(--text-3); font-weight: 600; letter-spacing: .5px; display: flex; align-items: center; gap: 8px; }
+  .box { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; flex: 1; display: flex; flex-direction: column; }
+  .ch { min-height: 38px; padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--inset); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .ch b { font-size: 12.5px; color: var(--text-2); font-weight: 600; }
+  .row { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 14px; border-bottom: 1px solid var(--line); }
   .row:last-child { border-bottom: 0; }
-  .row .k { width: 96px; color: var(--text-2); flex-shrink: 0; }
+  .row .k { width: 88px; color: var(--text-2); flex-shrink: 0; font-size: 12.5px; }
   .row .v { flex: 1; min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
   .ok { color: var(--ok); font-weight: 600; } .err { color: var(--danger); } .na { color: var(--text-3); }
   .st { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ok); }
@@ -126,7 +132,7 @@
   .qr-card h3 { margin: 0; font: 600 15px var(--font-serif); }
   .qr-box { background: #fff; padding: 12px; border-radius: 10px; line-height: 0; }
   .qr-url { font-size: 12px; color: var(--text-2); word-break: break-all; text-align: center; }
-  @media (max-width: 980px) { .grid2 { grid-template-columns: minmax(0, 1fr); } .rc { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 980px) { .grid2, .hero-top { grid-template-columns: minmax(0, 1fr); } .hero-col + .hero-col { border-left: 0; border-top: 1px solid var(--line); } .rc { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 760px) {
     .content { flex-direction: column; overflow: auto; } .page { overflow: visible; } .insp { width: auto; border-left: 0; border-top: 1px solid var(--line); }
     .tb .sub { display: none; } .did b { font-size: 24px; }
@@ -146,6 +152,8 @@
     <h1 id="title">本机</h1><span class="sub" id="subtitle">rdesk 客户端在本机提供的页面，每秒刷新。命令行可用 rdesk-agent status 查看同样的内容。</span>
     <span class="grow"></span>
     <div class="seg" id="setTabs" role="tablist" aria-label="设置分类" hidden><button data-tab="look" class="on" role="tab">外观</button><button data-tab="server" role="tab">服务器</button><button data-tab="host" role="tab" hidden>本机服务器</button></div>
+    <a class="btn" id="directTop" href="/remote/" title="不经服务器，直接控制同一局域网或 Tailscale 里的本域设备">直连控制台</a>
+    <button class="btn" id="hostTop" type="button" data-open-host hidden title="开启或管理本机内置服务器">本机服务器</button>
     <a class="btn" id="console" target="_blank" rel="noopener" hidden>打开管理控制台</a>
     <button class="btn" id="toggle-setup" type="button" hidden><svg><use href="#i-gear"/></svg>设置</button>
     <button class="btn" id="back" type="button" hidden>返回本机</button>
@@ -156,21 +164,28 @@
     <div class="page" id="pg-local">
       <section class="hero" id="hero" aria-label="本机设备 ID"><div class="empty">正在读取…</div></section>
       <div class="grid2" id="pwArea">
-        <section class="sect"><h3>用设备 ID 连接其他电脑</h3>
-          <form class="box pwc" id="pcForm" autocomplete="off">
-            <div class="jrow"><input class="ipt" id="pc-id" placeholder="对方设备 ID（9 位数字）" aria-label="对方设备 ID" inputmode="numeric" spellcheck="false">
-              <input class="ipt" id="pc-pw" type="password" placeholder="访问密码" aria-label="对方的访问密码" spellcheck="false"></div>
-            <div class="jrow"><button class="btn pri" type="submit" data-kind="desktop">远程桌面</button><button class="btn" type="submit" data-kind="shell">远程终端</button><span class="msg" id="pc-msg"></span></div>
-            <div class="jhint">不同团队、不同服务器令牌的电脑也能连：输入对方告诉你的设备 ID 和临时密码（或永久密码）。密码只在两台电脑之间校验，服务器看不到。</div>
-          </form>
-        </section>
-        <section class="sect"><h3>本机访问密码</h3>
+        <section class="sect">
           <div class="box">
-            <div class="row"><span class="k">临时密码</span><span class="v"><label><input type="checkbox" id="pw-temp-on"> 允许用临时密码连接这台电脑</label></span></div>
-            <div class="row"><span class="k">永久密码</span><span class="v"><span id="pw-perm-st" class="na">未设置</span></span></div>
-            <form class="row" id="permForm" autocomplete="off"><span class="k"></span><span class="v"><input class="ipt" id="pw-perm" type="password" placeholder="设置新的永久密码（至少 8 位）" aria-label="永久密码" style="flex:1;min-width:140px" autocomplete="new-password">
-              <button class="btn" type="submit">保存</button><button class="btn danger" type="button" id="pw-perm-clear" hidden>清除</button></span></form>
-            <div class="row"><span class="k">说明</span><span class="v na" id="pw-msg">临时密码在每次用它连接的会话结束后自动换新；永久密码用于无人值守的长期协作。同一来源连错 5 次会被锁定。</span></div>
+            <div class="ch"><b>用设备 ID 连接其他电脑</b><span class="na" style="margin-left:auto">密码端到端校验</span></div>
+            <form class="pwc" id="pcForm" autocomplete="off">
+              <div class="jrow"><input class="ipt" id="pc-id" placeholder="对方设备 ID（9 位数字）" aria-label="对方设备 ID" inputmode="numeric" spellcheck="false">
+                <input class="ipt" id="pc-pw" type="password" placeholder="访问密码" aria-label="对方的访问密码" spellcheck="false"></div>
+              <div class="jrow"><button class="btn pri" type="submit" data-kind="desktop">远程桌面</button><button class="btn" type="submit" data-kind="shell">远程终端</button><span class="msg" id="pc-msg"></span></div>
+            </form>
+          </div>
+        </section>
+        <section class="sect">
+          <div class="box">
+            <div class="ch"><b>本机访问密码</b><span style="margin-left:auto;font-size:12px">永久密码：<span id="pw-perm-st" class="na">未设置</span></span></div>
+            <div class="pwc">
+              <label style="display:flex;align-items:center;gap:6px;font-size:12.5px"><input type="checkbox" id="pw-temp-on"> 允许用临时密码连接这台电脑</label>
+              <form class="jrow" id="permForm" autocomplete="off" style="flex-wrap:nowrap">
+                <input class="ipt" id="pw-perm" type="password" placeholder="设置新的永久密码（至少 8 位）" aria-label="永久密码" style="flex:1;min-width:120px" autocomplete="new-password">
+                <button class="btn" type="submit">保存</button>
+                <button class="btn danger" type="button" id="pw-perm-clear" hidden>清除</button>
+              </form>
+              <div class="jhint" id="pw-msg">临时密码每次会话结束自动换新；同一来源连错 5 次锁定。</div>
+            </div>
           </div>
         </section>
       </div>
@@ -295,7 +310,7 @@ const q = rtt => !nOk(rtt) ? 0 : rtt < 60 ? 4 : rtt < 120 ? 3 : rtt < 250 ? 2 : 
 const kb = k => !nOk(k) ? na() : k >= 1000 ? (k / 1000).toFixed(1) + ' Mbps' : Math.round(k) + ' kbps';
 const dur = s => s == null ? '' : s < 60 ? s + ' 秒' : s < 3600 ? Math.floor(s / 60) + ' 分' : Math.floor(s / 3600) + ' 小时 ' + Math.floor(s % 3600 / 60) + ' 分';
 const row = (k, v, tip) => `<div class="row"${tip ? ` title="${esc(tip)}"` : ''}><span class="k">${k}</span><span class="v">${v}</span></div>`;
-const sect = (title, rows, extra = '') => `<section class="sect"><h3>${title}${extra}</h3><div class="box">${rows}</div></section>`;
+const sect = (title, rows, extra = '', full = false) => `<section class="sect${full ? ' full' : ''}"><div class="box"><div class="ch"><b>${title}</b>${extra}</div>${rows}</div></section>`;
 const yes = t => `<span class="ok"><svg><use href="#i-check"/></svg>${t}</span>`;
 const fmtId = id => /^\d{9}$/.test(id) ? `${id.slice(0, 3)} ${id.slice(3, 6)} ${id.slice(6)}` : id;
 const ACCESS = { auto: '自动允许（有人连接时通知）', ask: '每次需本机确认', deny: '禁止远程控制' };
@@ -310,19 +325,24 @@ function render(d) {
       ? `<button class="pill ok-t link" type="button" data-open-host><i></i>本机服务器 · :${hostSnap.port}${hostSnap.cluster?.on ? ' · 集群' : ''}</button>`
       : hostSnap.enabled
         ? `<button class="pill warn-t link" type="button" data-open-host><i></i>本机服务器 · ${hostSnap.state === 'failed' ? '异常' : '启动中'}</button>`
-        : `<button class="pill link" type="button" data-open-host style="color:var(--text-2)">开启本机服务器</button>`)
+        : `<button class="pill neu-t link" type="button" data-open-host>本机服务器：未开启</button>`)
     : '';
   const chips = [
     d.online ? '<span class="pill ok-t"><i></i>可被远程</span>' : `<span class="pill bad-t"><i></i>未连接服务器</span>`,
-    hostChip,
     perm ? (d.perm.screen ? '<span class="tag ok-t">屏幕录制 已允许</span>' : '<span class="tag bad-t">屏幕录制 未允许</span>') : '',
     d.desktop ? (d.input_ok ? '<span class="tag ok-t">键鼠控制 可用</span>' : '<span class="tag bad-t">键鼠控制 不可用</span>') : '<span class="tag warn-t">无桌面，仅远程终端</span>',
+    hostChip,
   ].join('');
-  $('#hero').innerHTML = `<div class="idb"><span class="lab">本机设备 ID</span>
-      <div class="did"><span class="seal" aria-hidden="true"></span>${d.id ? `<b>${esc(fmtId(d.id))}</b><button class="btn icon" data-copy="${esc(d.id)}" type="button" title="复制设备 ID" aria-label="复制设备 ID"><svg><use href="#i-copy"/></svg></button>` : '<span class="na" style="font-size:18px">尚未分配</span>'}</div>
-      <span class="lab">把设备 ID 和下面的临时密码告诉对方，对方在 rdesk 里输入即可连接这台电脑。</span></div>
-    ${pwHero(d.pw)}
-    <div class="chips">${chips}</div>`;
+  const srvSummary = d.online
+    ? `<span class="na" style="margin-left:auto">服务器 <span class="mono">${esc(d.server)}</span> · 已连接 ${dur(d.online_secs)}</span>`
+    : `<span class="err" style="margin-left:auto;font-size:12px">未连接${d.last_error ? '：' + esc(d.last_error) : ''}</span>`;
+  $('#hero').innerHTML = `<div class="hero-top">
+      <div class="hero-col"><span class="lab">本机设备 ID</span>
+        <div class="did"><span class="seal" aria-hidden="true"></span>${d.id ? `<b>${esc(fmtId(d.id))}</b><button class="btn icon" data-copy="${esc(d.id)}" type="button" title="复制设备 ID" aria-label="复制设备 ID"><svg><use href="#i-copy"/></svg></button>` : '<span class="na" style="font-size:18px">尚未分配</span>'}</div>
+        <span class="lab">将设备 ID 与右侧临时密码告知对方，即可免登录直连</span></div>
+      ${pwHero(d.pw)}
+    </div>
+    <div class="hero-bar">${chips}${srvSummary}</div>`;
   pwSync(d.pw);
   // 分组：连接 / 权限与能力 / 关于本机
   const conn = row('服务器', d.online ? `<span class="mono">${esc(d.server)}</span><span class="st"><i></i>已连接 ${dur(d.online_secs)}</span>`
@@ -357,8 +377,8 @@ function render(d) {
     : row('Tailscale', `${ts.nodes.length} 个在线节点`, '每分钟读取本机 tailscale 的节点列表，逐个连 47801 端口互验证书')
       + ts.nodes.filter(n => n.result !== '已验证' && n.result !== '是本机').slice(0, 30)
           .map(n => row(esc(n.host || n.ip), `<span class="mono">${esc(n.ip)}</span> · <span class="na">${esc(n.result)}</span>`)).join('');
-  $('#groups').innerHTML = sect('连接', conn) + sect('权限与能力', caps)
-    + (lan ? sect(`附近的本域设备${lan.peers?.length ? ' · ' + lan.peers.length : ''}`, lanRows + tsRows, lan.peers?.length ? ' <a class="btn sm" href="/remote/" style="margin-left:auto" title="不经服务器，直接远程这些设备">直连控制台</a>' : '') : '');
+  $('#groups').innerHTML = sect('连接与节点', conn) + sect('权限与能力', caps)
+    + (lan ? sect(`附近的本域设备（局域网 / Tailscale）${lan.peers?.length ? ' · ' + lan.peers.length : ''}`, lanRows + tsRows, `<a class="btn sm${lan.peers?.length ? ' pri' : ''}" href="/remote/" style="margin-left:auto" title="不经服务器，直接远程同一局域网或 Tailscale 中的本域设备">打开直连控制台 →</a>`, true) : '');
   // 正在进行的画面会话：连接质量
   $('#streams').innerHTML = d.streams.map(s => {
     const a = s.agent || {}, w = s.view || {};
@@ -395,8 +415,8 @@ function pwHero(p) {
     : p.temp_on ? `<b class="pwd">${esc(p.temp)}</b><button class="btn icon" data-copy="${esc(p.temp)}" type="button" title="复制临时密码" aria-label="复制临时密码"><svg><use href="#i-copy"/></svg></button>
         <button class="btn" id="pw-refresh" type="button" title="换一个新的临时密码，旧的立即失效">换一个</button>`
     : '<span class="na">已关闭</span>';
-  return `<div class="idb" style="min-width:200px"><span class="lab">临时密码</span><div class="did">${body}</div>
-    <span class="lab">${p.perm_set ? '已设置永久密码，也可以用它连接' : '用过一次后自动换新'}</span></div>`;
+  return `<div class="hero-col"><span class="lab">临时访问密码</span><div class="did">${body}</div>
+    <span class="lab">${p.perm_set ? '已设置永久密码，也可以用它连接' : '用过一次后自动换新 · 输错 5 次锁定'}</span></div>`;
 }
 function pwSync(p) {
   $('#pwArea').hidden = !p;
@@ -494,6 +514,8 @@ function rdeskShow(p, tab) {
   $('#pg-local').hidden = set; $('#viewers').hidden = set; $('#pg-settings').hidden = !set;
   $('#title').textContent = set ? '设置' : '本机';
   $('#subtitle').hidden = set; $('#setTabs').hidden = !set;
+  $('#directTop').hidden = set;
+  $('#hostTop').hidden = set || !(desk && hostSnap?.supported);
   $('#toggle-setup').hidden = set || !desk; $('#back').hidden = !set || inApp;
   if (set) showTab(tab || 'look');
 }
@@ -583,6 +605,7 @@ async function loadConfig() {
   $('#welcome').hidden = c.configured;
   $('#setup-title').textContent = c.configured ? '服务器' : '开始使用';
   if (!c.configured) rdeskShow('settings', 'server');
+  else if (location.hash === '#settings') { history.replaceState(null, '', '/'); rdeskShow('settings', 'look'); }
   hostRender(c.host || {}, true);
 }
 // ---- 本机作为服务器（POST /host） ----
@@ -592,6 +615,7 @@ function hostRender(h, fill) {
   hostSnap = h;
   if (!h.supported) return;
   document.querySelector('#setTabs [data-tab="host"]').hidden = false;
+  if (!$('#pg-local').hidden) $('#hostTop').hidden = false;
   const [cls, txt] = hostStates[h.state] || hostStates.off;
   $('#h-state').innerHTML = h.enabled || h.state !== 'off' ? `<span class="tag ${cls}">${txt}</span><span class="na">端口 ${h.port}${h.turn_port ? ' · TURN udp ' + h.turn_port : ''}</span>` : '<span class="na">未开启</span>';
   $('#h-err-row').hidden = h.state !== 'failed'; $('#h-err').textContent = h.error || '';

@@ -396,9 +396,12 @@ fn switch_page(app: &AppHandle, to: &'static str, url: Option<Url>, page: Option
             }
         }
         if to == "local" {
-            // 本机页面分“本机”和“设置”两页
+            // 本机页面分“本机”和“设置”两页；若当前停留在直连控制台（/remote/），先导航回本机页
             if let Some(v) = app.get_webview("local") {
-                let _ = v.eval(format!("window.rdeskShow && rdeskShow({:?})", page.as_deref().unwrap_or("local")));
+                let target = page.as_deref().unwrap_or("local");
+                let _ = v.eval(format!(
+                    "if (location.pathname !== '/') {{ location.href = {target:?} === 'settings' ? '/#settings' : '/'; }} else if (window.rdeskShow) {{ rdeskShow({target:?}); }}"
+                ));
             }
         }
         *app.state::<Active>().0.lock().unwrap() = to;

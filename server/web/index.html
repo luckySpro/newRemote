@@ -2323,6 +2323,14 @@ async function loadMe() {
     $('#scope').textContent = '同一局域网或 Tailscale 网络里、已用设备证书验证过的本域设备';
     document.querySelector('#side .brand .txt').textContent = 'rdesk 直连';
     document.title = 'rdesk 直连控制台';
+    // 在工具栏左上角放醒目的“返回本机”按钮，避免在 App 或浏览器里进入 /remote/ 后回不去
+    if (!$('#directBackBtn')) {
+      const head = $('#pgDevices .page-head');
+      const a = document.createElement('a');
+      a.id = 'directBackBtn'; a.href = '/'; a.className = 'btn pri sm';
+      a.textContent = '← 返回本机';
+      head.prepend(a);
+    }
     return;
   }
   pollRequests();
