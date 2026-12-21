@@ -22,6 +22,9 @@ use std::process::{Command, Stdio};
 pub struct Settings {
     #[serde(default)]
     pub server: String,
+    /// 局域网 / 虚拟内网私有服务器（可逗号分隔）；同网时优先于上面的公网服务器
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lan_server: String,
     #[serde(default)]
     pub token: String,
     #[serde(default)]
@@ -131,9 +134,22 @@ impl Settings {
         !server.is_empty() && !token.is_empty()
     }
 
-    /// 实际连接的服务器与令牌：开了“本机作为服务器”并选择连自己时用本机服务器，否则用填写的设置
+    /// 实际连接的服务器与令牌：开了“本机作为服务器”并选择连自己时用本机服务器，否则用填写的设置。
+    /// 填写了局域网服务器时放在前面，客户端仍会按路径选择（局域网优先）。
     pub fn effective(&self) -> (String, String) {
-        self.host.self_conn().unwrap_or_else(|| (self.server.clone(), self.token.clone()))
+        self.host.self_conn().unwrap_or_else(|| (self.combined_servers(), self.token.clone()))
+    }
+
+    /// 局域网服务器在前、公网服务器在后，去重后逗号拼接。
+    pub fn combined_servers(&self) -> String {
+        let mut v: Vec<String> = Vec::new();
+        for s in self.lan_server.split(',').chain(self.server.split(',')) {
+            let s = s.trim();
+            if !s.is_empty() && !v.iter().any(|x| x == s) {
+                v.push(s.to_string());
+            }
+        }
+        v.join(",")
     }
 }
 
@@ -751,6 +767,7 @@ mod tests {
         assert!(!load().configured());
         let s = Settings {
             server: "ws://h:8080".into(),
+            lan_server: "ws://192.168.1.8:8080".into(),
             token: "t".into(),
             name: "n".into(),
             access: "ask".into(),

@@ -227,8 +227,11 @@
         <h3 style="margin-top:10px">服务器与本机设置</h3>
         <div class="box">
           <form class="setup" id="setup" autocomplete="off">
-            <label for="f-server">服务器地址</label>
-            <input type="text" id="f-server" placeholder="例如 http://1.2.3.4:8080 或 wss://rdesk.example.com；多台服务器用逗号分隔" required>
+            <label for="f-lan">局域网服务器</label>
+            <input type="text" id="f-lan" placeholder="可选：同一局域网或 Tailscale 里的私有服务器，例如 ws://192.168.1.10:8080">
+            <div class="hint">填了以后，这台电脑在局域网内会优先连它；离开局域网再走下面的公网服务器。可与公网节点组成同一集群。</div>
+            <label for="f-server">公网服务器</label>
+            <input type="text" id="f-server" placeholder="例如 http://1.2.3.4:8080 或 wss://rdesk.example.com；多台服务器用逗号分隔">
             <label for="f-token">设备注册令牌</label>
             <input type="password" id="f-token" placeholder="">
             <label for="f-name">设备名称</label>
@@ -283,7 +286,10 @@
             <input type="text" id="h-peers" class="hcl" placeholder="已有节点的地址，例如 ws://1.2.3.4:8080；多个用逗号分隔">
             <label for="h-url" class="hcl">本节点地址</label>
             <input type="text" id="h-url" class="hcl" placeholder="">
-            <div class="hint hcl">其他节点和设备访问这台电脑用的地址；留空则用本机第一个局域网地址。</div>
+            <div class="hint hcl">公网或其他节点访问这台电脑用的地址；只在局域网用时可留空，将使用本机第一个局域网地址。</div>
+            <label for="h-lan" class="hcl">局域网地址</label>
+            <input type="text" id="h-lan" class="hcl" placeholder="">
+            <div class="hint hcl">同一局域网或 Tailscale 里的设备优先用这个地址连接；留空则自动用本机第一个局域网地址。</div>
             <div class="actions"><button class="btn pri" type="submit" id="h-save">保存</button><a class="btn" id="h-admin" target="_blank" rel="noopener" hidden>打开管理后台</a><span class="msg" id="h-msg"></span></div>
             <div class="hint" id="h-paths"></div>
           </form>
@@ -337,7 +343,7 @@ function render(d) {
     hostChip,
   ].join('');
   const srvSummary = d.online
-    ? `<span class="na" style="margin-left:auto">服务器 <span class="mono">${esc(d.server)}</span> · 已连接 ${dur(d.online_secs)}</span>`
+    ? `<span class="na" style="margin-left:auto">服务器 <span class="mono">${esc(d.server)}</span> · ${d.path === 'lan' ? '局域网' : d.path === 'wan' ? '公网' : '已连接'} · ${dur(d.online_secs)}</span>`
     : `<span class="err" style="margin-left:auto;font-size:12px">未连接${d.last_error ? '：' + esc(d.last_error) : ''}</span>`;
   $('#hero').innerHTML = `<div class="hero-top">
       <div class="hero-col"><span class="lab">本机设备 ID</span>
@@ -348,7 +354,7 @@ function render(d) {
     <div class="hero-bar">${chips}${srvSummary}</div>`;
   pwSync(d.pw);
   // 分组：连接 / 权限与能力 / 关于本机
-  const conn = row('服务器', d.online ? `<span class="mono">${esc(d.server)}</span><span class="st"><i></i>已连接 ${dur(d.online_secs)}</span>`
+  const conn = row('服务器', d.online ? `<span class="mono">${esc(d.server)}</span><span class="st"><i></i>${d.path === 'lan' ? '局域网' : d.path === 'wan' ? '公网' : '已连接'} ${dur(d.online_secs)}</span>`
       : `<span class="err">未连接${d.last_error ? '：' + esc(d.last_error) : ''}</span>`)
     + row('机器名', esc(d.name || d.host || '—'))
     + row('被控策略', ACCESS[d.access] || '—', desk ? '在“设置 › 服务器”里修改' : '启动参数 --access auto|ask|deny')
@@ -582,6 +588,7 @@ async function loadConfig() {
   defaultServer = c.default_server || '';
   // 首次使用：预先填好内置的默认服务器，只需输入加入码
   $('#f-server').value = (c.own_server ?? c.server) || defaultServer;
+  if ($('#f-lan')) $('#f-lan').value = c.lan_server || '';
   $('#j-cur').textContent = c.domain_name ? `已加入：${c.domain_name}` : '';
   $('#j-title').textContent = c.configured ? '用加入码加入（或更换）团队' : '用加入码加入团队';
   joinHint();
@@ -638,6 +645,7 @@ function hostRender(h, fill) {
     $('#h-cl').checked = !!cl.on; $('#h-key').value = ''; $('#h-key').placeholder = cl.on ? '已设置（留空则不修改）' : '与其他节点相同';
     $('#h-peers').value = (cl.peers || []).join(', '); $('#h-url').value = cl.url || '';
     $('#h-url').placeholder = (h.urls || [])[0] || 'ws://本机地址:8080';
+    if ($('#h-lan')) { $('#h-lan').value = cl.lan_url || ''; $('#h-lan').placeholder = (h.urls || [])[0] || 'ws://本机局域网地址:8080'; }
     $('#h-paths').textContent = `数据目录：${h.data_dir} · 日志：${h.log_path}`;
     hostCl();
   }
@@ -744,7 +752,7 @@ $('#hostForm').onsubmit = async e => {
   const n = (v, d) => v.trim() === '' ? d : Number(v.trim());
   const body = { enabled: $('#h-on').checked, port: n($('#h-port').value, 8080), turn_port: n($('#h-turn').value, 3478), public_ip: $('#h-ip').value,
     use_self: $('#h-self').checked, admin_user: $('#h-user').value, admin_pass: $('#h-pass').value,
-    cluster: { on: $('#h-cl').checked, key: $('#h-key').value, peers: $('#h-peers').value, url: $('#h-url').value } };
+    cluster: { on: $('#h-cl').checked, key: $('#h-key').value, peers: $('#h-peers').value, url: $('#h-url').value, lan_url: ($('#h-lan') && $('#h-lan').value) || '' } };
   if (!Number.isInteger(body.port) || !Number.isInteger(body.turn_port)) { msg.className = 'msg err'; msg.textContent = '端口应为数字'; $('#h-save').disabled = false; return; }
   try {
     const r = await post('/host', body);
@@ -761,7 +769,7 @@ $('#applyForm').onsubmit = async e => {
   e.preventDefault();
   const msg = $('#a-msg'); msg.className = 'msg'; msg.textContent = '正在提交…'; $('#a-go').disabled = true;
   try {
-    const r = await post('/apply', { domain: $('#a-domain').value, server: $('#f-server').value });
+    const r = await post('/apply', { domain: $('#a-domain').value, server: $('#f-lan').value.trim() || $('#f-server').value });
     if (r.ok) { msg.textContent = ''; await loadConfig(); } else { msg.className = 'msg err'; msg.textContent = r.error || '提交失败'; }
   } catch { msg.className = 'msg err'; msg.textContent = '提交失败：rdesk 可能已退出'; }
   $('#a-go').disabled = false;
@@ -770,7 +778,7 @@ $('#a-cancel').onclick = async () => { try { await post('/apply', { cancel: true
 // 加入码用哪台服务器：链接自带；否则用“服务器地址”里填的（首次即默认服务器）
 function joinHint() {
   const v = $('#j-code').value.trim(), link = /^[a-z]+:\/\/[^/]+\/join\//i.exec(v);
-  const srv = link ? link[0].replace(/\/join\/$/, '') : ($('#f-server').value.trim() || defaultServer);
+  const srv = link ? link[0].replace(/\/join\/$/, '') : ($('#f-lan').value.trim() || $('#f-server').value.trim() || defaultServer);
   $('#j-hint').innerHTML = `加入码向团队管理员索取（管理后台 → 域 → 添加设备）。将连接服务器 <span class="mono">${esc(srv)}</span>`
     + (!link && srv === defaultServer ? '（默认服务器）' : '') + '，自建服务器请粘贴整条加入链接，或先在下面改服务器地址。';
 }
@@ -779,7 +787,7 @@ $('#joinForm').onsubmit = async e => {
   e.preventDefault();
   const msg = $('#j-msg'); msg.className = 'msg'; msg.textContent = '正在加入…'; $('#j-go').disabled = true;
   try {
-    const r = await (await fetch('/join', { method: 'POST', headers: { 'X-Rdesk': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ code: $('#j-code').value, server: $('#f-server').value }) })).json();
+    const r = await (await fetch('/join', { method: 'POST', headers: { 'X-Rdesk': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ code: $('#j-code').value, server: $('#f-lan').value.trim() || $('#f-server').value }) })).json();
     if (r.ok) { msg.className = 'msg ok'; msg.textContent = `已加入「${r.name || r.domain}」，正在连接服务器…`; $('#j-code').value = ''; await loadConfig(); }
     else { msg.className = 'msg err'; msg.textContent = r.error || '加入失败'; }
   } catch { msg.className = 'msg err'; msg.textContent = '加入失败：rdesk 可能已退出'; }
@@ -788,7 +796,7 @@ $('#joinForm').onsubmit = async e => {
 $('#setup').onsubmit = async e => {
   e.preventDefault();
   const msg = $('#msg'); msg.className = 'msg'; msg.textContent = '正在保存…'; $('#save').disabled = true;
-  const body = { server: $('#f-server').value, token: $('#f-token').value, name: $('#f-name').value, access: $('#f-access').value, autostart: $('#f-autostart').checked };
+  const body = { server: $('#f-server').value, lan_server: $('#f-lan').value, token: $('#f-token').value, name: $('#f-name').value, access: $('#f-access').value, autostart: $('#f-autostart').checked };
   try {
     const r = await (await fetch('/config', { method: 'POST', headers: { 'X-Rdesk': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
     if (r.ok) { msg.className = 'msg ok'; msg.textContent = '已保存，正在连接服务器…'; await loadConfig(); setTimeout(() => { msg.textContent = ''; }, 2500); }

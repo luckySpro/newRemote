@@ -154,6 +154,8 @@ fn start(h: &Host) -> Result<tokio::process::Child, String> {
         "RDESK_CLUSTER_KEY",
         "RDESK_PEERS",
         "RDESK_NODE_URL",
+        "RDESK_LAN_URL",
+        "RDESK_NODE_SCOPE",
         "RDESK_TLS_CERT",
         "RDESK_TLS_KEY",
         "RDESK_ADMIN_USER",
@@ -212,7 +214,7 @@ pub fn view(h: &Host) -> serde_json::Value {
         "public_ip": h.public_ip,
         "use_self": h.use_self,
         "admin_user": crate::server::local::admin_user(&dir),
-        "cluster": {"on": !cl.key.is_empty(), "url": cl.url, "peers": cl.peers},
+        "cluster": {"on": !cl.key.is_empty(), "url": cl.url, "lan_url": cl.lan_url, "peers": cl.peers},
         "urls": lan_urls(h.port()),
         "data_dir": dir.to_string_lossy(),
         "log_path": log_path().to_string_lossy(),
@@ -287,6 +289,12 @@ pub fn save(v: &serde_json::Value) -> Result<(), String> {
                 lan_urls(h.port()).into_iter().next().unwrap_or_default()
             } else {
                 desktop::normalize_server(url).map_err(|e| format!("本节点地址：{e}"))?
+            };
+            let lan = c["lan_url"].as_str().unwrap_or("").trim();
+            cl.lan_url = if lan.is_empty() {
+                lan_urls(h.port()).into_iter().next().unwrap_or_default()
+            } else {
+                desktop::normalize_server(lan).map_err(|e| format!("局域网地址：{e}"))?
             };
         } else {
             cl.key.clear();

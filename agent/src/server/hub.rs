@@ -244,6 +244,8 @@ pub struct Hub {
     presence: watch::Sender<u64>,
     /// 下发给 Agent 的服务器节点地址（多服务器；为空则 hello 不带 nodes，与旧版一致）
     nodes: Mutex<Vec<String>>,
+    /// 结构化路径（含局域网地址）；为空则 hello 不带 node_paths，旧版行为不变
+    paths: Mutex<Vec<super::cluster::NodePath>>,
     /// 设备证书的签名密钥与吊销列表（keys.json）
     pub certs: Certs,
     /// 签发设备证书的方式（多服务器时域可能在别的节点上）；未设置时用本节点密钥签发
@@ -357,6 +359,7 @@ impl Hub {
             path,
             presence: watch::channel(0).0,
             nodes: Mutex::new(Vec::new()),
+            paths: Mutex::new(Vec::new()),
         })
     }
 
@@ -514,6 +517,11 @@ impl Hub {
     /// 设置 hello 里下发给 Agent 的服务器节点地址。
     pub fn set_nodes(&self, nodes: Vec<String>) {
         *self.nodes.lock().unwrap() = nodes;
+    }
+
+    /// 设置 hello 里下发给新版 Agent 的结构化路径（含局域网地址）。
+    pub fn set_paths(&self, paths: Vec<super::cluster::NodePath>) {
+        *self.paths.lock().unwrap() = paths;
     }
 
     /// 登录者可见的活动会话：系统管理员看全部，域成员只看本域。
@@ -693,6 +701,10 @@ impl Hub {
         let nodes = self.nodes.lock().unwrap().clone();
         if !nodes.is_empty() {
             hello["nodes"] = serde_json::json!(nodes);
+        }
+        let paths = self.paths.lock().unwrap().clone();
+        if !paths.is_empty() {
+            hello["node_paths"] = serde_json::json!(paths);
         }
         let _ = tx.send(json(hello));
         // 新版 Agent（带了设备公钥）：签发设备证书，在线期间每天换新；旧版 Agent 收不到这条消息

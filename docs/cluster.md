@@ -40,6 +40,8 @@ rdesk-agent server -agent-token 令牌 -admin-pass 密码 -public-ip 本机公�
 
 客户端：`--server ws://a:8080,ws://b:8080`（桌面版的“服务器地址”也可以用逗号写多台）。只写一台也行，连上后会自动记下其他节点。
 
+局域网与公网入口可以分开配置，同网优先走局域网，见 [lan-wan-cluster.md](lan-wan-cluster.md)。
+
 ## 现在的限制（第一步）
 
 - 持有集群密钥即完全互信，密钥只给自己的节点；跨公网建议节点地址用 `wss://`。

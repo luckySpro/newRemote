@@ -2,8 +2,10 @@
 //! 查看端连到任一节点都能看到、控制在其他节点上线的设备（信令经节点间连接转发，画面仍走 WebRTC P2P/TURN）。
 //!
 //! - 只有设置了集群密钥才启用；不设置时服务端行为与单机版完全相同（已上线的客户端不受影响）。
-//! - 配置（密钥、节点名、对外地址、种子节点）存在数据目录的 cluster.json，可在管理后台“集群”页修改，立即生效；
-//!   启动参数 -cluster-key/-node-name/-node-url/-peers 给出时覆盖文件里的对应项。
+//! - 配置（密钥、节点名、对外地址、局域网地址、种子节点）存在数据目录的 cluster.json，可在管理后台“集群”页修改，立即生效；
+//!   启动参数 -cluster-key/-node-name/-node-url/-lan-url/-node-scope/-peers 给出时覆盖文件里的对应项。
+//! - WAN/LAN：每个节点可同时公布公网地址（-node-url）和局域网地址（-lan-url）。客户端优先连得上的局域网地址，
+//!   跨网再走公网节点。不填局域网地址时行为与原来完全相同。
 //! - 节点间连接：`/ws/node?key=集群密钥`，由 `-peers` 列出的种子节点主动拨出，双向对等；
 //!   同一对节点可能有两条连接（互相拨），在线表按连接分别保存，查找时取任一条，不影响正确性。
 //! - 持有集群密钥即完全互信（可声明任意设备在线），所以密钥只给自己的节点，跨公网请用 wss://。
@@ -12,7 +14,7 @@
 //!   域成员在自己账号所在的节点登录，就能看到并控制所有节点上本域的在线设备。
 //!
 //! 节点间消息（文本为 JSON，字段 t 区分）：
-//! - `hello{node,name,url}`：连接建立后双方各发一次
+//! - `hello{node,name,url,lan_url?,scope?}`：连接建立后双方各发一次（lan_url/scope 为可选，旧节点忽略）
 //! - `presence{devices:[DeviceView]}`：本节点在线设备全量，变化时发送
 //! - `open{bid,dev,user,ip}` / `msg{bid,m}` / `close{bid}`：跨节点查看会话（bid 由查看端所在节点分配）
 //! - 二进制帧：8 字节大端 bid + JPEG（被控端所在节点 → 查看端所在节点）
@@ -38,6 +40,8 @@ struct Link {
     node: String, // 对端节点 ID（收到 hello 前为空）
     name: String,
     url: String,
+    /// 对端公布的局域网地址（旧节点不发）
+    lan_url: String,
     tx: mpsc::UnboundedSender<Frame>,
     devices: Vec<DeviceView>,
     sessions: Vec<SessionView>,
@@ -56,7 +60,10 @@ struct LinkIo {
 
 impl super::hub::PwIo for LinkIo {
     async fn send(&mut self, t: String) -> bool {
-        self.c.send(self.link, text(serde_json::json!({"t": "msg", "bid": self.bid, "m": t})));
+        self.c.send(
+            self.link,
+            text(serde_json::json!({"t": "msg", "bid": self.bid, "m": t})),
+        );
         true
     }
     async fn recv(&mut self) -> Option<String> {
@@ -91,8 +98,26 @@ pub struct Conf {
     pub name: String,
     /// 本节点给 Agent 与其他节点用的地址，例如 ws://1.2.3.4:8080
     pub url: String,
+    /// 本节点的局域网 / 虚拟内网地址，例如 ws://192.168.1.10:8080；空表示不单独公布
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lan_url: String,
+    /// 节点角色：lan（仅局域网）、wan（仅公网）、both（两者都公布）；空则按地址推断
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
     /// 手动配置的种子节点
     pub peers: Vec<String>,
+}
+
+/// 下发给客户端的一条节点路径（hello.node_paths；旧版 Agent 忽略）。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct NodePath {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lan_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
 }
 
 /// 一个主动拨号的节点地址。
@@ -182,11 +207,66 @@ fn hostname() -> String {
 
 /// 节点地址须为 ws:// 或 wss:// 加主机名。
 fn check_url(url: &str) -> Result<(), String> {
-    let host = url.strip_prefix("ws://").or_else(|| url.strip_prefix("wss://")).unwrap_or("");
-    if host.is_empty() || host.starts_with('/') || url.len() > 256 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("节点地址格式不正确，例如 ws://1.2.3.4:8080 或 https://rdesk.example.com".into());
+    let host = url
+        .strip_prefix("ws://")
+        .or_else(|| url.strip_prefix("wss://"))
+        .unwrap_or("");
+    if host.is_empty()
+        || host.starts_with('/')
+        || url.len() > 256
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(
+            "节点地址格式不正确，例如 ws://1.2.3.4:8080 或 https://rdesk.example.com".into(),
+        );
     }
     Ok(())
+}
+
+/// 规范化并校验可选地址；空串保持为空。
+pub fn normalize_opt_url(s: &str) -> Result<String, String> {
+    let u = normalize_url(s);
+    if !u.is_empty() {
+        check_url(&u)?;
+    }
+    Ok(u)
+}
+
+/// 节点角色：只接受 lan / wan / both，空表示按地址推断。
+pub fn normalize_scope(s: &str) -> Result<String, String> {
+    let s = s.trim().to_ascii_lowercase();
+    if s.is_empty() || s == "lan" || s == "wan" || s == "both" {
+        Ok(s)
+    } else {
+        Err("节点角色只能是 lan、wan 或 both".into())
+    }
+}
+
+/// 按已填地址推断角色。
+pub fn infer_scope(url: &str, lan_url: &str, scope: &str) -> String {
+    if scope == "lan" || scope == "wan" || scope == "both" {
+        return scope.to_string();
+    }
+    match (!url.is_empty(), !lan_url.is_empty()) {
+        (true, true) => "both".into(),
+        (false, true) => "lan".into(),
+        _ => "wan".into(),
+    }
+}
+
+/// 节点间互联用的地址：有公网地址用公网，否则用局域网地址（纯局域网节点）。
+pub fn dial_url(url: &str, lan_url: &str) -> String {
+    if !url.is_empty() {
+        url.to_string()
+    } else {
+        lan_url.to_string()
+    }
+}
+
+fn push_unique(v: &mut Vec<String>, u: &str) {
+    if !u.is_empty() && !v.iter().any(|x| x == u) {
+        v.push(u.to_string());
+    }
 }
 
 fn text(v: serde_json::Value) -> Frame {
@@ -200,6 +280,8 @@ impl Cluster {
             key: key.to_string(),
             name: name.to_string(),
             url: normalize_url(url),
+            lan_url: String::new(),
+            scope: String::new(),
             peers: peers
                 .iter()
                 .map(|p| normalize_url(p))
@@ -238,8 +320,19 @@ impl Cluster {
         if !over.url.is_empty() {
             conf.url = normalize_url(&over.url);
         }
+        if !over.lan_url.is_empty() {
+            conf.lan_url = normalize_url(&over.lan_url);
+        }
+        if !over.scope.is_empty() {
+            conf.scope = over.scope;
+        }
         if !over.peers.is_empty() {
-            conf.peers = over.peers.iter().map(|p| normalize_url(p)).filter(|p| !p.is_empty()).collect();
+            conf.peers = over
+                .peers
+                .iter()
+                .map(|p| normalize_url(p))
+                .filter(|p| !p.is_empty())
+                .collect();
         }
         if !over.name.is_empty() {
             conf.name = over.name;
@@ -278,6 +371,15 @@ impl Cluster {
         self.conf.lock().unwrap().url.clone()
     }
 
+    pub fn lan_url(&self) -> String {
+        self.conf.lock().unwrap().lan_url.clone()
+    }
+
+    pub fn scope(&self) -> String {
+        let c = self.conf.lock().unwrap();
+        infer_scope(&c.url, &c.lan_url, &c.scope)
+    }
+
     pub fn check_key(&self, k: &str) -> bool {
         let c = self.conf.lock().unwrap();
         !c.key.is_empty() && util::ct_eq(k.as_bytes(), c.key.as_bytes())
@@ -294,9 +396,16 @@ impl Cluster {
     }
 
     fn hello(&self) -> Frame {
-        text(
-            serde_json::json!({"t": "hello", "node": self.node_id, "name": self.name(), "url": self.url(), "pw": true}),
-        )
+        let mut v = serde_json::json!({"t": "hello", "node": self.node_id, "name": self.name(), "url": self.url(), "pw": true});
+        let lan = self.lan_url();
+        if !lan.is_empty() {
+            v["lan_url"] = serde_json::json!(lan);
+        }
+        let scope = self.scope();
+        if !scope.is_empty() {
+            v["scope"] = serde_json::json!(scope);
+        }
+        text(v)
     }
 
     /// 已连上的节点（管理后台“服务器信息”用）：(名称, 地址, 在线设备数)
@@ -313,22 +422,82 @@ impl Cluster {
         out
     }
 
-    /// 发给 Agent 的服务器节点地址：本节点 + 已连上的节点（各自 -node-url，没设置的不发）。
+    /// 发给 Agent 的服务器节点地址：本节点 + 已连上的节点（公网地址与局域网地址都发，没设置的不发）。
+    /// 旧版 Agent 只看这份列表，会按 TCP 耗时挑选；局域网地址连不上时排在后面，不影响跨网使用。
     fn agent_nodes(&self) -> Vec<String> {
         let mut v = vec![];
         if !self.enabled() {
             return v;
         }
-        let me = self.url();
-        if !me.is_empty() {
-            v.push(me);
-        }
+        push_unique(&mut v, &self.url());
+        push_unique(&mut v, &self.lan_url());
         for l in self.links.lock().unwrap().values() {
-            if !l.url.is_empty() && !v.contains(&l.url) {
-                v.push(l.url.clone());
-            }
+            push_unique(&mut v, &l.url);
+            push_unique(&mut v, &l.lan_url);
         }
         v.sort();
+        v
+    }
+
+    /// 节点间互联要拨的地址（不含其他站点的局域网地址，避免公网节点去连别人内网）。
+    fn dial_nodes(&self) -> Vec<String> {
+        let mut v = vec![];
+        if !self.enabled() {
+            return v;
+        }
+        push_unique(&mut v, &dial_url(&self.url(), &self.lan_url()));
+        for l in self.links.lock().unwrap().values() {
+            push_unique(&mut v, &dial_url(&l.url, &l.lan_url));
+        }
+        v.sort();
+        v
+    }
+
+    /// 结构化路径，新版 Agent 用来优先选局域网。
+    pub fn agent_paths(&self) -> Vec<NodePath> {
+        let mut v = vec![];
+        if !self.enabled() {
+            return v;
+        }
+        let me = NodePath {
+            name: self.name(),
+            url: self.url(),
+            lan_url: self.lan_url(),
+            scope: self.scope(),
+        };
+        if !me.url.is_empty() || !me.lan_url.is_empty() {
+            v.push(me);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for l in self.links.lock().unwrap().values() {
+            if l.node.is_empty() || !seen.insert(l.node.clone()) {
+                continue;
+            }
+            if l.url.is_empty() && l.lan_url.is_empty() {
+                continue;
+            }
+            v.push(NodePath {
+                name: l.name.clone(),
+                url: l.url.clone(),
+                lan_url: l.lan_url.clone(),
+                scope: infer_scope(&l.url, &l.lan_url, ""),
+            });
+        }
+        v
+    }
+
+    /// 查看端探测用的局域网地址列表。
+    pub fn lan_urls(&self) -> Vec<String> {
+        let mut v = vec![];
+        if !self.enabled() {
+            // 未组集群时，若本机填了局域网地址也告诉已登录的查看端
+            push_unique(&mut v, &self.lan_url());
+            return v;
+        }
+        push_unique(&mut v, &self.lan_url());
+        for l in self.links.lock().unwrap().values() {
+            push_unique(&mut v, &l.lan_url);
+        }
         v
     }
 
@@ -389,12 +558,19 @@ impl Cluster {
             .await?
             .as_str()?
             .to_string();
-        self.tokens.lock().unwrap().insert(token.to_string(), d.clone());
+        self.tokens
+            .lock()
+            .unwrap()
+            .insert(token.to_string(), d.clone());
         Some(d)
     }
 
     /// 向所有相连节点发同一个请求（自动加上请求号 q），返回第一个 field 不为 null 的回复的该字段。
-    async fn ask_all(&self, mut req: serde_json::Value, field: &'static str) -> Option<serde_json::Value> {
+    async fn ask_all(
+        &self,
+        mut req: serde_json::Value,
+        field: &'static str,
+    ) -> Option<serde_json::Value> {
         let links: Vec<u64> = self.links.lock().unwrap().keys().copied().collect();
         if links.is_empty() {
             return None;
@@ -424,7 +600,10 @@ impl Cluster {
     /// 为接在本节点、但所在域在其他节点上的设备签发证书：请域所在节点代签（sign/signr）。
     pub async fn remote_cert(&self, dom: &str, id: &str, pk: &str) -> Option<super::certs::Bundle> {
         let v = self
-            .ask_all(serde_json::json!({"t": "sign", "dom": dom, "id": id, "pk": pk}), "bundle")
+            .ask_all(
+                serde_json::json!({"t": "sign", "dom": dom, "id": id, "pk": pk}),
+                "bundle",
+            )
             .await?;
         serde_json::from_value(v).ok()
     }
@@ -564,16 +743,39 @@ impl Cluster {
         let c = self.clone();
         let app = app.clone();
         tokio::spawn(async move {
-            c.pump(&app, link, bid, dev, ViewerLink { vid, kick, frames, ctrl }).await;
+            c.pump(
+                &app,
+                link,
+                bid,
+                dev,
+                ViewerLink {
+                    vid,
+                    kick,
+                    frames,
+                    ctrl,
+                },
+            )
+            .await;
         });
     }
 
     /// 对端节点转来的访问密码查看者：先在本节点跑认证，通过后与普通查看者一样转发。
-    fn serve_pw(self: &Arc<Self>, app: &Arc<App>, link: u64, bid: u64, dev: String, user: String, ip: String) {
+    fn serve_pw(
+        self: &Arc<Self>,
+        app: &Arc<App>,
+        link: u64,
+        bid: u64,
+        dev: String,
+        user: String,
+        ip: String,
+    ) {
         let key = format!("pw:{ip}");
         let fail = |c: &Arc<Self>, m: &str| {
             let m = serde_json::json!({"type": "error", "msg": m}).to_string();
-            c.send(link, text(serde_json::json!({"t": "msg", "bid": bid, "m": m})));
+            c.send(
+                link,
+                text(serde_json::json!({"t": "msg", "bid": bid, "m": m})),
+            );
             c.send(link, text(serde_json::json!({"t": "close", "bid": bid})));
         };
         if app.auth.too_many(&key) {
@@ -583,12 +785,22 @@ impl Cluster {
         let kick = Arc::new(Notify::new());
         self.served.lock().unwrap().insert(
             (link, bid),
-            Served { dev: dev.clone(), vid: 0, kick: kick.clone(), pre: Some(tx) },
+            Served {
+                dev: dev.clone(),
+                vid: 0,
+                kick: kick.clone(),
+                pre: Some(tx),
+            },
         );
         let c = self.clone();
         let app = app.clone();
         tokio::spawn(async move {
-            let mut io = LinkIo { c: c.clone(), link, bid, rx };
+            let mut io = LinkIo {
+                c: c.clone(),
+                link,
+                bid,
+                rx,
+            };
             match app.hub.pw_run(&mut io, &dev, &user, &ip).await {
                 super::hub::PwResult::Ok(l) => {
                     let gone = match c.served.lock().unwrap().get_mut(&(link, bid)) {
@@ -619,8 +831,20 @@ impl Cluster {
     }
 
     /// 把挂在本节点设备上的查看者与对端节点之间双向转发，直到任一方断开。
-    async fn pump(self: &Arc<Self>, app: &Arc<App>, link: u64, bid: u64, dev: String, l: ViewerLink) {
-        let ViewerLink { vid, kick, mut frames, mut ctrl } = l;
+    async fn pump(
+        self: &Arc<Self>,
+        app: &Arc<App>,
+        link: u64,
+        bid: u64,
+        dev: String,
+        l: ViewerLink,
+    ) {
+        let ViewerLink {
+            vid,
+            kick,
+            mut frames,
+            mut ctrl,
+        } = l;
         let c = self.clone();
         {
             use axum::extract::ws::Message;
@@ -688,11 +912,19 @@ impl Cluster {
                     l.node = node.chars().take(64).collect();
                     l.name = s("name").chars().take(64).collect();
                     l.url = normalize_url(&s("url").chars().take(256).collect::<String>());
+                    l.lan_url = normalize_url(&s("lan_url").chars().take(256).collect::<String>());
+                    if l.url.is_empty() {
+                        l.url = l.lan_url.clone();
+                    }
                     l.pw = v["pw"].as_bool() == Some(true);
                 }
                 println!("节点已连接：{}（{}）", s("name"), s("url"));
-                app.hub.set_nodes(self.agent_nodes());
-                let sys = super::auth::Identity { domain: String::new(), user: String::new(), role: "system".into() };
+                self.publish(app);
+                let sys = super::auth::Identity {
+                    domain: String::new(),
+                    user: String::new(),
+                    role: "system".into(),
+                };
                 // 对端刚连上：发一份本节点在线设备与活动会话，并告诉它本节点知道的其他节点与域数据
                 self.send(
                     link,
@@ -702,7 +934,7 @@ impl Cluster {
                 );
                 self.send(
                     link,
-                    text(serde_json::json!({"t": "peers", "urls": self.agent_nodes()})),
+                    text(serde_json::json!({"t": "peers", "urls": self.dial_nodes()})),
                 );
                 let (doms, dels) = app.auth.domains.snapshot();
                 if !doms.is_empty() || !dels.is_empty() {
@@ -750,7 +982,9 @@ impl Cluster {
                     l.sessions = sess.into_iter().take(10_000).collect();
                 }
             }
-            "open" if v["pw"].as_bool() == Some(true) => self.serve_pw(app, link, bid, s("dev"), s("user"), s("ip")),
+            "open" if v["pw"].as_bool() == Some(true) => {
+                self.serve_pw(app, link, bid, s("dev"), s("user"), s("ip"))
+            }
             "open" => self.serve(app, link, bid, s("dev"), s("user"), s("ip")),
             "msg" => {
                 let m = s("m");
@@ -843,6 +1077,7 @@ impl Cluster {
                 node: String::new(),
                 name: String::new(),
                 url: String::new(),
+                lan_url: String::new(),
                 tx,
                 devices: vec![],
                 sessions: vec![],
@@ -886,7 +1121,7 @@ impl Cluster {
         {
             s.kick.notify_one();
         }
-        app.hub.set_nodes(self.agent_nodes());
+        self.publish(app);
         is_self
     }
 
@@ -1023,8 +1258,12 @@ impl Cluster {
                 }
                 Err(e) => {
                     let msg = match &e {
-                        tokio_tungstenite::tungstenite::Error::Http(r) if r.status() == 401 => "集群密钥不一致".to_string(),
-                        tokio_tungstenite::tungstenite::Error::Http(r) if r.status() == 404 => "对方不是 rdesk 服务端或版本过旧".to_string(),
+                        tokio_tungstenite::tungstenite::Error::Http(r) if r.status() == 401 => {
+                            "集群密钥不一致".to_string()
+                        }
+                        tokio_tungstenite::tungstenite::Error::Http(r) if r.status() == 404 => {
+                            "对方不是 rdesk 服务端或版本过旧".to_string()
+                        }
                         _ => e.to_string(),
                     };
                     if !d.stop.load(Ordering::Relaxed) {
@@ -1069,7 +1308,13 @@ impl Cluster {
     pub fn peers_view(&self) -> Vec<PeerView> {
         let mut out: Vec<PeerView> = vec![];
         let conf = self.conf();
-        let ds: Vec<(String, Arc<Dialer>)> = self.dialing.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let ds: Vec<(String, Arc<Dialer>)> = self
+            .dialing
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         let links = self.links.lock().unwrap();
         let mut seen_nodes = std::collections::HashSet::new();
         let mut push_link = |out: &mut Vec<PeerView>, l: &Link| {
@@ -1082,7 +1327,14 @@ impl Cluster {
                 p.devices = l.devices.len();
                 p.error.clear();
             } else {
-                out.push(PeerView { url: l.url.clone(), name: l.name.clone(), connected: true, configured: false, devices: l.devices.len(), error: String::new() });
+                out.push(PeerView {
+                    url: l.url.clone(),
+                    name: l.name.clone(),
+                    connected: true,
+                    configured: false,
+                    devices: l.devices.len(),
+                    error: String::new(),
+                });
             }
         };
         for p in &conf.peers {
@@ -1093,12 +1345,21 @@ impl Cluster {
                 connected: false,
                 configured: true,
                 devices: 0,
-                error: d.map(|d| d.last_err.lock().unwrap().clone()).unwrap_or_default(),
+                error: d
+                    .map(|d| d.last_err.lock().unwrap().clone())
+                    .unwrap_or_default(),
             });
         }
         for (k, d) in &ds {
             if !out.iter().any(|p| &p.url == k) {
-                out.push(PeerView { url: k.clone(), name: String::new(), connected: false, configured: false, devices: 0, error: d.last_err.lock().unwrap().clone() });
+                out.push(PeerView {
+                    url: k.clone(),
+                    name: String::new(),
+                    connected: false,
+                    configured: false,
+                    devices: 0,
+                    error: d.last_err.lock().unwrap().clone(),
+                });
             }
         }
         for l in links.values() {
@@ -1108,21 +1369,50 @@ impl Cluster {
     }
 
     /// 管理后台：修改本节点设置（密钥为空 = 停用集群）。立即生效并保存。
-    pub fn set_conf(self: &Arc<Self>, app: &Arc<App>, key: String, name: String, url: String) -> Result<(), String> {
+    /// 修改本节点设置。`lan_url` / `scope` 为 None 时保留原值（旧版后台不传这两项）。
+    pub fn set_conf_full(
+        self: &Arc<Self>,
+        app: &Arc<App>,
+        key: String,
+        name: String,
+        url: String,
+        lan_url: Option<String>,
+        scope: Option<String>,
+    ) -> Result<(), String> {
         let key = key.trim().to_string();
-        if !key.is_empty() && (key.len() < 8 || key.len() > 128 || key.chars().any(|c| c.is_whitespace() || c.is_control())) {
+        if !key.is_empty()
+            && (key.len() < 8
+                || key.len() > 128
+                || key.chars().any(|c| c.is_whitespace() || c.is_control()))
+        {
             return Err("集群密钥为 8～128 个字符，不含空格".into());
         }
         let url = normalize_url(&url);
         if !url.is_empty() {
             check_url(&url)?;
         }
+        let lan_url = match lan_url {
+            Some(s) => Some(normalize_opt_url(&s)?),
+            None => None,
+        };
+        let scope = match scope {
+            Some(s) => Some(normalize_scope(&s)?),
+            None => None,
+        };
         let name: String = name.trim().chars().take(64).collect();
         let changed = {
             let mut c = self.conf.lock().unwrap();
-            let changed = c.key != key || c.url != url || c.name != name;
+            let new_lan = lan_url.clone().unwrap_or_else(|| c.lan_url.clone());
+            let new_scope = scope.clone().unwrap_or_else(|| c.scope.clone());
+            let changed = c.key != key
+                || c.url != url
+                || c.name != name
+                || c.lan_url != new_lan
+                || c.scope != new_scope;
             c.key = key;
             c.url = url;
+            c.lan_url = new_lan;
+            c.scope = new_scope;
             if !name.is_empty() {
                 c.name = name;
             }
@@ -1135,15 +1425,20 @@ impl Cluster {
         // 设置变了：断开重连，让对端拿到新的名称、地址，或按新密钥重新认证
         self.reset();
         self.dial_configured(app);
-        app.hub.set_nodes(self.agent_nodes());
+        self.publish(app);
         Ok(())
+    }
+
+    fn publish(&self, app: &Arc<App>) {
+        app.hub.set_nodes(self.agent_nodes());
+        app.hub.set_paths(self.agent_paths());
     }
 
     /// 管理后台：添加种子节点。
     pub fn add_peer(self: &Arc<Self>, app: &Arc<App>, url: &str) -> Result<String, String> {
         let url = normalize_url(url);
         check_url(&url)?;
-        if url == self.url() {
+        if url == self.url() || (!self.lan_url().is_empty() && url == self.lan_url()) {
             return Err("这是本节点自己的地址".into());
         }
         {
@@ -1173,18 +1468,22 @@ impl Cluster {
         for l in self.links.lock().unwrap().values().filter(|l| l.url == url) {
             l.kick.notify_one();
         }
-        app.hub.set_nodes(self.agent_nodes());
+        self.publish(app);
     }
 
     /// 启动：拨所有种子节点；本节点在线设备变化时（合并 300ms 内的变化）推送给所有节点。
     pub fn start(self: &Arc<Self>, app: &Arc<App>) {
-        app.hub.set_nodes(self.agent_nodes());
+        self.publish(app);
         self.dial_configured(app);
         let c = self.clone();
         let app2 = app.clone();
         tokio::spawn(async move {
             let mut w = app2.hub.watch_presence();
-            let sys = super::auth::Identity { domain: String::new(), user: String::new(), role: "system".into() };
+            let sys = super::auth::Identity {
+                domain: String::new(),
+                user: String::new(),
+                role: "system".into(),
+            };
             while w.changed().await.is_ok() {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 w.borrow_and_update();
@@ -1207,7 +1506,8 @@ impl Cluster {
                 if doms.is_empty() && dels.is_empty() {
                     continue;
                 }
-                let f = serde_json::json!({"t": "domains", "list": doms, "deleted": dels}).to_string();
+                let f =
+                    serde_json::json!({"t": "domains", "list": doms, "deleted": dels}).to_string();
                 for l in c.links.lock().unwrap().values() {
                     let _ = l.tx.send(Frame::Text(f.clone()));
                 }
