@@ -834,6 +834,12 @@ fn cluster_flags_need_key() {
     assert_eq!(cluster::normalize_url("http://b:8080/"), "ws://b:8080");
     assert_eq!(cluster::normalize_url("b:8080"), "ws://b:8080");
     assert_eq!(cluster::normalize_url("https://r.example.com"), "wss://r.example.com");
+    let c = parse_args(&s(&["-admin-pass", "p", "-lan-url", "http://192.168.1.10:8080", "-node-scope", "both"])).unwrap();
+    assert_eq!((c.lan_url.as_str(), c.node_scope.as_str()), ("http://192.168.1.10:8080", "both"));
+    assert_eq!(cluster::infer_scope("ws://1.2.3.4:8080", "ws://192.168.1.10:8080", ""), "both");
+    assert_eq!(cluster::infer_scope("", "ws://192.168.1.10:8080", ""), "lan");
+    assert_eq!(cluster::dial_url("ws://1.2.3.4:8080", "ws://192.168.1.10:8080"), "ws://1.2.3.4:8080");
+    assert_eq!(cluster::dial_url("", "ws://192.168.1.10:8080"), "ws://192.168.1.10:8080");
 }
 
 /// 未启用集群的节点（集群配置存在临时目录的 cluster.json），之后经管理后台接口启用。
@@ -1293,4 +1299,83 @@ async fn cluster_domain_replication() {
     // 审计日志接口校验
     let (code, logs) = sys_a.get(a.addr, "/api/audit?limit=10").await;
     assert_eq!(code, 200, "{logs}");
+}
+
+/// /api/ping 免登录，并带跨域头，供浏览器从公网页探测局域网入口。
+#[tokio::test]
+async fn ping_is_public_with_cors() {
+    let e = env(false).await;
+    let mut s = tokio::net::TcpStream::connect(e.addr).await.unwrap();
+    let req = format!("GET /api/ping HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", e.addr);
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8_lossy(&buf);
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+    assert!(text.to_ascii_lowercase().contains("access-control-allow-origin: *"), "{text}");
+    assert!(text.contains("\"product\":\"rdesk\"") || text.contains("\"product\": \"rdesk\""), "{text}");
+}
+
+/// 集群节点公布局域网地址后，hello.nodes 同时带上公网与局域网入口，并附带 node_paths。
+#[tokio::test(flavor = "multi_thread")]
+async fn cluster_advertises_lan_and_wan_paths() {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let lan = format!("ws://192.168.9.10:{}", addr.port());
+    let wan = format!("ws://{addr}");
+    let args: Vec<String> = [
+        "-agent-token", "global-token", "-admin-pass", "adminpass", "-turn-port", "0",
+        "-cluster-key", "k3y", "-node-name", "office", "-node-url", &wan, "-lan-url", &lan, "-node-scope", "both",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let cfg = parse_args(&args).unwrap();
+    let path = std::env::temp_dir().join(format!("rdesk-lanwan-{}.json", domain::rand_token(6)));
+    let cluster = Some(Arc::new(cluster::Cluster::open(
+        path.clone(),
+        cluster::Conf {
+            key: cfg.cluster_key.clone(),
+            name: cfg.node_name.clone(),
+            url: cfg.node_url.clone(),
+            lan_url: cfg.lan_url.clone(),
+            scope: cfg.node_scope.clone(),
+            peers: vec![],
+        },
+    ).unwrap()));
+    let app = Arc::new(App {
+        auth: auth::Auth::new("admin", "adminpass", b"0123456789abcdef0123456789abcdef".to_vec(), false, false, Arc::new(domain::DomainStore::open(None).unwrap()), true),
+        hub: hub::Hub::new(0),
+        turn: None,
+        cluster,
+        audit: audit::AuditLog::open(None),
+        cfg,
+    });
+    app.cluster.as_ref().unwrap().start(&app);
+    install_cert_hook(&app);
+    let svc = router(app.clone()).into_make_service_with_connect_info::<tls::Peer>();
+    tokio::spawn(async move { axum::serve(l, svc).await.unwrap() });
+
+    use futures_util::StreamExt;
+    let url = format!("ws://{addr}/ws/agent?token=global-token&id=lanpc2&name=lanpc2&os=linux&desktop=0&shell=1&uid=u-bbbbbbbbbbbbbbbb");
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let hello: serde_json::Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    let nodes: Vec<&str> = hello["nodes"].as_array().unwrap().iter().filter_map(|x| x.as_str()).collect();
+    assert!(nodes.iter().any(|n| *n == wan), "{hello}");
+    assert!(nodes.iter().any(|n| *n == lan), "{hello}");
+    let paths = hello["node_paths"].as_array().expect("新版 hello 带 node_paths");
+    assert_eq!(paths[0]["lan_url"], lan, "{hello}");
+    assert_eq!(paths[0]["url"], wan, "{hello}");
+    assert_eq!(paths[0]["scope"], "both", "{hello}");
+
+    let mut admin = Client::default();
+    assert_eq!(admin.post(addr, "/api/login", serde_json::json!({"username": "admin", "password": "adminpass"})).await.0, 200);
+    let (code, p) = admin.get(addr, "/api/paths").await;
+    assert_eq!(code, 200, "{p}");
+    assert!(p["lan_urls"].as_array().unwrap().iter().any(|x| x.as_str() == Some(lan.as_str())), "{p}");
+    let (code, cl) = admin.get(addr, "/api/cluster").await;
+    assert_eq!(code, 200, "{cl}");
+    assert_eq!(cl["lan_url"], lan);
+    assert_eq!(cl["scope"], "both");
+    let _ = std::fs::remove_file(path);
 }

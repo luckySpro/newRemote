@@ -19,7 +19,7 @@ pub(crate) mod web;
 
 use axum::{
     extract::{ConnectInfo, Query, State, WebSocketUpgrade},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware,
     response::{IntoResponse, Response},
     routing::{any, get, post},
@@ -48,6 +48,10 @@ pub struct Config {
     pub peers: Vec<String>,
     /// 多服务器：本节点给 Agent 与其他节点用的地址，例如 ws://1.2.3.4:8080
     pub node_url: String,
+    /// 多服务器：本节点局域网 / 虚拟内网地址，例如 ws://192.168.1.10:8080
+    pub lan_url: String,
+    /// 多服务器：节点角色 lan / wan / both，空则按地址推断
+    pub node_scope: String,
     /// 多服务器：节点名（后台显示），默认主机名
     pub node_name: String,
 }
@@ -76,6 +80,8 @@ const USAGE: &str = "用法：rdesk-agent server [参数]
   -cluster-key 密钥      节点间共享密钥，所有节点相同（RDESK_CLUSTER_KEY）
   -peers ws://a:8080,…   种子节点，至少写一个其他节点；其余节点会自动互相得知（RDESK_PEERS）
   -node-url ws://本机:8080  本节点对外地址，下发给 Agent 作备用服务器、告诉其他节点（RDESK_NODE_URL）
+  -lan-url ws://局域网:8080  本节点局域网 / Tailscale 等虚拟内网地址，同网客户端优先走它（RDESK_LAN_URL）
+  -node-scope lan|wan|both  节点角色：仅局域网、仅公网或两者；不填则按已填地址推断（RDESK_NODE_SCOPE）
   -node-name 名称        节点名，后台显示用，默认主机名（RDESK_NODE_NAME）";
 
 /// 解析参数：兼容 Go flag 风格（-name value、-name=value、--name value，布尔量可单独出现）。
@@ -97,6 +103,8 @@ pub fn parse_args(raw: &[String]) -> Result<Config, String> {
         cluster_key: env("RDESK_CLUSTER_KEY", ""),
         peers: split_list(&env("RDESK_PEERS", "")),
         node_url: env("RDESK_NODE_URL", ""),
+        lan_url: env("RDESK_LAN_URL", ""),
+        node_scope: env("RDESK_NODE_SCOPE", ""),
         node_name: env("RDESK_NODE_NAME", ""),
     };
     let mut it = raw.iter();
@@ -146,6 +154,8 @@ pub fn parse_args(raw: &[String]) -> Result<Config, String> {
             "cluster-key" => c.cluster_key = v,
             "peers" => c.peers = split_list(&v),
             "node-url" => c.node_url = v,
+            "lan-url" => c.lan_url = v,
+            "node-scope" => c.node_scope = v,
             "node-name" => c.node_name = v,
             _ => return Err(format!("未知参数 -{name}")),
         }
@@ -200,6 +210,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/server", get(api_server))
         .route("/api/ice", get(api_ice))
         .route("/api/sessions", get(api_sessions))
+        .route("/api/paths", get(api_paths))
         .route("/api/cluster", get(api_cluster).post(api_cluster_set))
         .route("/api/cluster/peers", post(api_cluster_peer_add))
         .route("/api/cluster/peers/remove", post(api_cluster_peer_remove))
@@ -223,6 +234,8 @@ pub fn router(app: Arc<App>) -> Router {
             "/api/login",
             post(auth::handle_login).fallback(method_not_allowed),
         )
+        // 查看端探测局域网服务器是否可达（浏览器跨域 fetch；不含任何业务数据）
+        .route("/api/ping", get(api_ping).options(api_ping))
         .route("/login.html", get(web::serve))
         // 色境样式与脚本：登录页也要用（App 内按色境着色），不含任何数据
         .route("/theme/realms.css", get(web::serve))
@@ -330,7 +343,14 @@ pub async fn run(raw: &[String]) -> i32 {
     let addr = listen_addr(&cfg.addr);
     // 集群配置与域数据放在同一目录；启动参数给出的项覆盖文件
     let cl_path = std::path::Path::new(&cfg.data).with_file_name("cluster.json");
-    let over = cluster::Conf { key: cfg.cluster_key.clone(), name: cfg.node_name.clone(), url: cfg.node_url.clone(), peers: cfg.peers.clone() };
+    let over = cluster::Conf {
+        key: cfg.cluster_key.clone(),
+        name: cfg.node_name.clone(),
+        url: cfg.node_url.clone(),
+        lan_url: cfg.lan_url.clone(),
+        scope: cfg.node_scope.clone(),
+        peers: cfg.peers.clone(),
+    };
     let cluster = match cluster::Cluster::open(cl_path.clone(), over) {
         Ok(c) => Some(Arc::new(c)),
         Err(e) => {
@@ -369,7 +389,14 @@ pub async fn run(raw: &[String]) -> i32 {
     if let Some(c) = &app.cluster {
         let conf = c.conf();
         if c.enabled() {
-            println!("多服务器：节点 {}（{}），种子节点 {:?}", conf.name, if conf.url.is_empty() { "未设置 -node-url" } else { &conf.url }, conf.peers);
+            println!(
+                "多服务器：节点 {}（公网 {}，局域网 {}，角色 {}），种子节点 {:?}",
+                conf.name,
+                if conf.url.is_empty() { "未设置" } else { &conf.url },
+                if conf.lan_url.is_empty() { "未设置" } else { &conf.lan_url },
+                cluster::infer_scope(&conf.url, &conf.lan_url, &conf.scope),
+                conf.peers
+            );
         } else if !conf.peers.is_empty() || !conf.url.is_empty() {
             println!("多服务器未启用：未设置集群密钥（-cluster-key 或管理后台“集群”页）");
         }
@@ -1027,7 +1054,10 @@ async fn api_cluster(State(app): Shared, Extension(who): Extension<auth::Identit
         "key": conf.key,
         "name": conf.name,
         "url": conf.url,
+        "lan_url": conf.lan_url,
+        "scope": cluster::infer_scope(&conf.url, &conf.lan_url, &conf.scope),
         "peers": c.peers_view(),
+        "paths": c.agent_paths(),
     }))
     .into_response()
 }
@@ -1042,6 +1072,11 @@ struct ClusterSet {
     name: String,
     #[serde(default)]
     url: String,
+    /// 未传则保留原局域网地址（旧版后台不带此字段）
+    #[serde(default)]
+    lan_url: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 /// 修改本节点集群设置：enabled=false 停用（清空密钥）；启用时密钥留空则随机生成。
@@ -1058,10 +1093,34 @@ async fn api_cluster_set(State(app): Shared, Extension(who): Extension<auth::Ide
     } else {
         req.key
     };
-    match c.set_conf(&app, key, req.name, req.url) {
+    match c.set_conf_full(&app, key, req.name, req.url, req.lan_url, req.scope) {
         Ok(()) => api_cluster(State(app), Extension(who)).await,
         Err(e) => err(StatusCode::BAD_REQUEST, &e),
     }
+}
+
+/// 已登录用户：本集群可供客户端选择的路径（含局域网地址）。
+async fn api_paths(State(app): Shared) -> Response {
+    let (paths, lan_urls, url) = match app.cluster.as_ref() {
+        Some(c) => (c.agent_paths(), c.lan_urls(), c.url()),
+        None => (vec![], vec![], String::new()),
+    };
+    Json(serde_json::json!({
+        "url": url,
+        "lan_urls": lan_urls,
+        "paths": paths,
+    }))
+    .into_response()
+}
+
+/// 探测本服务器是否可达。允许任意来源跨域，便于管理后台从公网页探测局域网入口。
+async fn api_ping() -> Response {
+    let mut r = Json(serde_json::json!({"ok": true, "product": "rdesk"})).into_response();
+    let h = r.headers_mut();
+    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, OPTIONS"));
+    h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("*"));
+    r
 }
 
 #[derive(serde::Deserialize)]
@@ -1168,11 +1227,12 @@ pub mod local {
         super::auth::admin_file_user(&dir.join("admin.json"))
     }
 
-    /// 集群配置（cluster.json）：密钥、节点名、本节点地址、种子节点
+    /// 集群配置（cluster.json）：密钥、节点名、本节点地址、局域网地址、种子节点
     #[derive(Default, Clone, Debug, PartialEq)]
     pub struct Cluster {
         pub key: String,
         pub url: String,
+        pub lan_url: String,
         pub peers: Vec<String>,
     }
 
@@ -1181,7 +1241,7 @@ pub mod local {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        Cluster { key: c.key, url: c.url, peers: c.peers }
+        Cluster { key: c.key, url: c.url, lan_url: c.lan_url, peers: c.peers }
     }
 
     /// 写入集群配置，保留节点名等其他项
@@ -1193,6 +1253,7 @@ pub mod local {
             .unwrap_or_default();
         conf.key = c.key.clone();
         conf.url = super::cluster::normalize_url(&c.url);
+        conf.lan_url = super::cluster::normalize_url(&c.lan_url);
         conf.peers = c.peers.iter().map(|p| super::cluster::normalize_url(p)).filter(|p| !p.is_empty()).collect();
         let b = serde_json::to_vec_pretty(&conf).map_err(|e| e.to_string())?;
         super::util::write_private(&path, &b).map_err(|e| format!("保存 {} 失败：{e}", path.display()))

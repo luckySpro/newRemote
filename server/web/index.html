@@ -555,6 +555,7 @@
   <main>
     <section id="pgDevices">
       <div class="page-head"><div><h1>设备</h1><p id="scope">所有可访问的设备</p></div><div class="meta" id="devCount"></div></div>
+      <div class="card" id="lanHint" hidden style="margin-bottom:12px"><div class="row" style="margin:0;align-items:center"><span id="lanHintTxt">检测到同一局域网里的私有服务器，改走局域网通常更快。</span><a class="btn sm pri" id="lanHintGo" href="#">改用局域网服务器</a></div></div>
       <div class="top" style="grid-template-columns:minmax(0,1fr)">
         <div class="card quick">
           <h2>快速连接</h2>
@@ -611,10 +612,12 @@
     <section id="pgCluster" hidden>
       <div class="page-head"><div><h1>集群</h1><p>多台服务器组成集群：设备连哪台都可以，在任一台后台都能看到并控制所有设备。不启用时本服务器单独工作。</p></div><div class="meta" id="clState"></div></div>
       <div class="card sec"><h2>本节点</h2>
-        <div class="muted">节点地址是客户端和其他服务器连接本机用的地址，会下发给客户端作为备用服务器。集群密钥所有节点必须相同，只给自己的服务器。</div>
+        <div class="muted">公网地址给跨网客户端和其他节点用；局域网地址给同一办公室 / Tailscale 里的客户端优先连接。两者可同时填写，组成 WAN/LAN 私有服务器集群。集群密钥所有节点必须相同，只给自己的服务器。</div>
         <dl class="kv" style="grid-template-columns:110px minmax(0,1fr)">
           <dt>节点名</dt><dd><input class="ipt" id="clName" placeholder="例如 美东" style="width:100%;max-width:420px"></dd>
-          <dt>节点地址</dt><dd><input class="ipt" id="clUrl" placeholder="例如 ws://1.2.3.4:8080 或 https://rdesk.example.com" style="width:100%;max-width:420px"></dd>
+          <dt>公网地址</dt><dd><input class="ipt" id="clUrl" placeholder="例如 ws://1.2.3.4:8080 或 https://rdesk.example.com" style="width:100%;max-width:420px"></dd>
+          <dt>局域网地址</dt><dd><input class="ipt" id="clLanUrl" placeholder="例如 ws://192.168.1.10:8080 或 Tailscale 地址" style="width:100%;max-width:420px"></dd>
+          <dt>节点角色</dt><dd><select class="ipt" id="clScope" style="width:100%;max-width:420px"><option value="">按已填地址自动判断</option><option value="both">局域网 + 公网</option><option value="lan">仅局域网</option><option value="wan">仅公网</option></select></dd>
           <dt>集群密钥</dt><dd><div class="row" style="margin:0"><input class="ipt" id="clKey" type="password" placeholder="启用时留空自动生成" autocomplete="off" style="flex:1;max-width:420px"><button class="btn sm" id="clKeyShow" type="button">显示</button><button class="btn sm" id="clKeyCopy" type="button">复制</button></div></dd>
         </dl>
         <div class="row"><button class="btn pri" id="clSave">启用集群</button><button class="btn danger" id="clOff" hidden>停用集群</button><span class="muted" id="clTip"></span></div>
@@ -631,7 +634,7 @@
         <div class="muted">命令行 / 云服务器：下载服务端后运行下面的命令（替换中文部分），云防火墙放行 TCP 8080、UDP 3478、UDP 49160-49200。</div>
         <code id="clJoinCmd"></code>
         <div class="row"><button class="btn sm" id="clJoinCopy"><svg><use href="#i-copy"/></svg>复制命令</button></div>
-        <div class="muted" style="margin-top:10px">客户端可以写多台服务器（逗号分隔），自动选最快的一台、断线换下一台；只写一台也行，连上后会自动记下集群里的其他节点。</div>
+        <div class="muted" style="margin-top:10px">客户端可分别填写局域网服务器和公网服务器。同一局域网时优先走局域网节点，跨网走公网节点；只写一台也行，连上后会自动记下集群里的其他入口。</div>
       </div>
     </section>
 
@@ -2308,6 +2311,7 @@ async function loadMe() {
   $('#domainBtn').hidden = false;
   $('#domainLbl').textContent = me.role === 'system' ? '所有域' : '域管理';
   $('#clusterBtn').hidden = me.role !== 'system';
+  preferLanPath();
   // 由客户端本机页面提供的“直连控制台”：只列附近已验证的本域设备，没有账号、域、客户端下载等功能
   if (me.direct) {
     // 本机页面“用设备 ID 连接”跳转过来：带着一次性票据直接打开会话（随即从地址栏去掉票据）
@@ -2457,6 +2461,8 @@ function renderCluster(fill) {
   if (fill) {
     $('#clName').value = cl.name || '';
     $('#clUrl').value = cl.url || '';
+    if ($('#clLanUrl')) $('#clLanUrl').value = cl.lan_url || '';
+    if ($('#clScope')) $('#clScope').value = cl.scope || '';
     $('#clKey').value = cl.key || '';
     if (!cl.url) $('#clUrl').placeholder = '例如 ' + agentServer();
   }
@@ -2484,7 +2490,7 @@ $('#clKeyCopy').onclick = () => { copyHint($('#clKey').value, '已复制集群�
 $('#clInviteCopy').onclick = () => { copyHint($('#clInviteTok').textContent, '已复制一键入群口令'); };
 $('#clJoinCopy').onclick = () => { copyHint($('#clJoinCmd').textContent, '已复制命令'); };
 $('#clSave').onclick = async () => {
-  const body = { enabled: true, key: $('#clKey').value.trim(), name: $('#clName').value.trim(), url: $('#clUrl').value.trim() };
+  const body = { enabled: true, key: $('#clKey').value.trim(), name: $('#clName').value.trim(), url: $('#clUrl').value.trim(), lan_url: ($('#clLanUrl') && $('#clLanUrl').value.trim()) || '', scope: ($('#clScope') && $('#clScope').value) || '' };
   if (cl?.enabled && cl.key && body.key !== cl.key && !confirm('更换集群密钥后，其他节点要改成同样的密钥才能重新连上，确定？')) return;
   try { cl = await api('/api/cluster', body); renderCluster(true); hint(body.key || cl.enabled ? '已保存' : '已启用'); } catch (e) { alert(e.message); }
 };
@@ -2687,6 +2693,34 @@ if (!isApp && !isEmbed && 'serviceWorker' in navigator && (location.protocol ===
 }
 
 async function loadSrv() { try { srv = await api('/api/server'); } catch {} }
+/// 当前打开的是公网入口、但本机能够访问集群的局域网地址时，提示改走局域网。
+async function preferLanPath() {
+  const hint = $('#lanHint');
+  if (!hint || /^(127\.0\.0\.1|localhost)$/.test(location.hostname)) return;
+  let paths;
+  try { paths = await api('/api/paths'); } catch { return; }
+  const lans = paths.lan_urls || [];
+  const here = location.host;
+  for (const u of lans) {
+    let http;
+    try {
+      const w = u.replace(/^ws/, 'http');
+      const loc = new URL(w);
+      if (loc.host === here) return;
+      http = loc.origin;
+    } catch { continue; }
+    try {
+      const r = await fetch(http + '/api/ping', { mode: 'cors', cache: 'no-store' });
+      if (!r.ok) continue;
+      const j = await r.json().catch(() => ({}));
+      if (!j.ok) continue;
+      $('#lanHintTxt').textContent = `检测到局域网服务器 ${http}，改走局域网通常更快、更省流量。`;
+      $('#lanHintGo').href = http + '/';
+      hint.hidden = false;
+      return;
+    } catch {}
+  }
+}
 if (isEmbed) {
   const p = new URLSearchParams(location.search);
   Promise.all([loadMe(), loadSrv()]).then(() => {

@@ -1,9 +1,12 @@
 //! Agent（被控端）：会话循环、能力探测、JPEG 兜底采集、键鼠输入线程。
 //! 只在 feature = "agent" 时编译；仅服务端的瘦构建不包含采集/编码/输入相关依赖。
 
-use crate::stats::{self, Local, StreamStats};
 use crate::notify::{self, Access};
-use crate::{capture, cert, clipboard, cursor, lan, loginwindow, desktop, files, input, pwauth, service, shell, status, webrtc};
+use crate::stats::{self, Local, StreamStats};
+use crate::{
+    capture, cert, clipboard, cursor, desktop, files, input, lan, loginwindow, pwauth, service,
+    shell, status, webrtc,
+};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -14,6 +17,8 @@ use tokio_tungstenite::tungstenite::Message;
 #[derive(Clone)]
 struct Config {
     server: String,
+    /// 局域网 / 虚拟内网私有服务器（可逗号分隔）；与 --server 一起参与选路，同网时优先
+    lan_server: String,
     /// 命令行或环境变量明确给了服务器地址（--join 只写加入码时用它，否则用内置默认服务器）
     server_set: bool,
     token: String,
@@ -47,7 +52,9 @@ pub fn host_name() -> String {
         .or_else(|_| std::env::var("HOSTNAME"))
         .ok()
         .or_else(|| {
-            std::process::Command::new("hostname").output().ok()
+            std::process::Command::new("hostname")
+                .output()
+                .ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|s| !s.is_empty())
         })
@@ -59,6 +66,7 @@ fn parse_args(raw: &[String]) -> Config {
     let host = host_name();
     let mut c = Config {
         server: std::env::var("RDESK_SERVER").unwrap_or_else(|_| "ws://127.0.0.1:8080".into()),
+        lan_server: std::env::var("RDESK_LAN_SERVER").unwrap_or_default(),
         server_set: std::env::var_os("RDESK_SERVER").is_some(),
         token: std::env::var("RDESK_AGENT_TOKEN").unwrap_or_default(),
         join: String::new(),
@@ -74,8 +82,14 @@ fn parse_args(raw: &[String]) -> Config {
         desktop: false,
         status_port: status::DEFAULT_PORT,
         os_version: String::new(),
-        access: std::env::var("RDESK_ACCESS").ok().and_then(|v| Access::parse(&v)).unwrap_or(Access::Auto),
-        lan: !matches!(std::env::var("RDESK_LAN").as_deref(), Ok("off" | "0" | "false")),
+        access: std::env::var("RDESK_ACCESS")
+            .ok()
+            .and_then(|v| Access::parse(&v))
+            .unwrap_or(Access::Auto),
+        lan: !matches!(
+            std::env::var("RDESK_LAN").as_deref(),
+            Ok("off" | "0" | "false")
+        ),
         login_window: false,
         for_user: String::new(),
     };
@@ -103,6 +117,7 @@ fn parse_args(raw: &[String]) -> Config {
                 c.server = v;
                 c.server_set = true;
             }
+            "--lan-server" => c.lan_server = v,
             "--token" => c.token = v,
             "--join" => c.join = v,
             "--for-user" => c.for_user = v,
@@ -118,7 +133,9 @@ fn parse_args(raw: &[String]) -> Config {
             "--status-port" => c.status_port = v.parse().unwrap_or(status::DEFAULT_PORT),
             "--access" => {
                 c.access = Access::parse(&v).unwrap_or_else(|| {
-                    eprintln!("--access 只能是 auto（自动允许）、ask（本机确认）或 deny（禁止远程）");
+                    eprintln!(
+                        "--access 只能是 auto（自动允许）、ask（本机确认）或 deny（禁止远程）"
+                    );
                     std::process::exit(2);
                 })
             }
@@ -138,12 +155,28 @@ struct DeviceState {
     /// 多服务器：服务器下发的其他节点地址，按配置的 --server 分开保存（换了服务器不会用到旧集群的节点）
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     nodes: std::collections::BTreeMap<String, Vec<String>>,
+    /// 服务器下发的结构化路径（含局域网地址）；旧版服务器不发
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    node_paths: std::collections::BTreeMap<String, Vec<NodePath>>,
     /// 设备私钥种子（Ed25519，base64url）：公钥随连接上报，服务器为它签发设备证书，设备直连时用来证明身份
     #[serde(default, skip_serializing_if = "String::is_empty")]
     key: String,
     /// 服务器签发的最新设备证书（旧版服务器不发）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cert: Option<CertState>,
+}
+
+/// 集群节点的一条访问路径（公网地址 + 可选局域网地址）。
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct NodePath {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    lan_url: String,
+    #[serde(default)]
+    scope: String,
 }
 
 /// 设备证书与本域的信任信息（签发者公钥、吊销列表）。
@@ -161,7 +194,14 @@ impl CertState {
     fn identity(&self, key: &str, name: &str, info: serde_json::Value) -> Option<lan::Identity> {
         let c = cert::verify(&self.cert, &self.trust, cert::now()).ok()?;
         let key = cert::signing_key(key).filter(|k| cert::public_of(k) == c.pk)?;
-        Some(lan::Identity { key, cert: self.cert.clone(), trust: self.trust.clone(), revoked: self.revoked.clone(), name: name.to_string(), info })
+        Some(lan::Identity {
+            key,
+            cert: self.cert.clone(),
+            trust: self.trust.clone(),
+            revoked: self.revoked.clone(),
+            name: name.to_string(),
+            info,
+        })
     }
 
     /// 本机状态页显示的证书信息。
@@ -196,7 +236,9 @@ impl DeviceState {
 
     /// 设备公钥（base64url）。
     fn public(&self) -> String {
-        cert::signing_key(&self.key).map(|k| cert::public_of(&k)).unwrap_or_default()
+        cert::signing_key(&self.key)
+            .map(|k| cert::public_of(&k))
+            .unwrap_or_default()
     }
 
     fn save(&self, path: &std::path::Path) {
@@ -212,13 +254,17 @@ impl DeviceState {
                 o.mode(0o600);
             }
             use std::io::Write;
-            o.open(path)?.write_all(&serde_json::to_vec_pretty(self).unwrap_or_default())?;
+            o.open(path)?
+                .write_all(&serde_json::to_vec_pretty(self).unwrap_or_default())?;
             // 登录窗口助手（root）写用户的设备身份文件：保持属主为用户
             crate::loginwindow::inherit_owner(path);
             Ok(())
         };
         if let Err(e) = write() {
-            eprintln!("保存设备身份 {} 失败：{e}（每次启动会被当作新设备）", path.display());
+            eprintln!(
+                "保存设备身份 {} 失败：{e}（每次启动会被当作新设备）",
+                path.display()
+            );
         }
     }
 }
@@ -247,16 +293,37 @@ fn spawn_direct(
     tokio::spawn(async move {
         while let Some(d) = rx.recv().await {
             let mut c = cfg.lock().unwrap().clone();
-            let Some(access) = direct_access(c.access) else { continue };
+            let Some(access) = direct_access(c.access) else {
+                continue;
+            };
             c.access = access;
             let (input_tx, clip, local) = (input_tx.clone(), clip.clone(), local.clone());
             tokio::spawn(async move {
                 let label = d.name.clone();
-                println!("同域设备直连：{label}（{}，设备 ID {}）", d.addr, fmt_id(&d.id));
+                println!(
+                    "同域设备直连：{label}（{}，设备 ID {}）",
+                    d.addr,
+                    fmt_id(&d.id)
+                );
                 let (_ctl_tx, mut ctl_rx) = mpsc::unbounded_channel();
                 let mut dev = DeviceState::default();
-                let r = session(&c, &label, d.ws, &input_tx, &clip, &mut ctl_rx, &local, &mut dev, std::path::Path::new(""), Some(&label)).await;
-                println!("直连结束：{label}{}", r.err().map(|e| format!("（{e:#}）")).unwrap_or_default());
+                let r = session(
+                    &c,
+                    &label,
+                    d.ws,
+                    &input_tx,
+                    &clip,
+                    &mut ctl_rx,
+                    &local,
+                    &mut dev,
+                    std::path::Path::new(""),
+                    Some(&label),
+                )
+                .await;
+                println!(
+                    "直连结束：{label}{}",
+                    r.err().map(|e| format!("（{e:#}）")).unwrap_or_default()
+                );
             });
         }
     });
@@ -264,20 +331,117 @@ fn spawn_direct(
 
 fn str_list(v: &serde_json::Value) -> Vec<String> {
     v.as_array()
-        .map(|a| a.iter().filter_map(|x| x.as_str()).filter(|x| x.len() <= 64).take(4096).map(str::to_string).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .filter(|x| x.len() <= 64)
+                .take(4096)
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
-/// 可连接的服务器：--server 写的（逗号分隔，按顺序）+ 服务器下发的其他节点。
-fn candidates(server: &str, dev: &DeviceState) -> Vec<String> {
+/// 可连接的服务器：局域网地址 + --server（逗号分隔）+ 服务器下发的其他节点与局域网地址。
+fn candidates(server: &str, lan_server: &str, dev: &DeviceState) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     let learned = dev.nodes.get(server).map(|n| n.as_slice()).unwrap_or(&[]);
-    for s in server.split(',').map(str::trim).chain(learned.iter().map(String::as_str)) {
-        if !s.is_empty() && !v.iter().any(|x| x.trim_end_matches('/') == s.trim_end_matches('/')) {
+    let paths = dev
+        .node_paths
+        .get(server)
+        .map(|n| n.as_slice())
+        .unwrap_or(&[]);
+    let path_urls = paths
+        .iter()
+        .flat_map(|p| [p.lan_url.as_str(), p.url.as_str()]);
+    for s in lan_server
+        .split(',')
+        .map(str::trim)
+        .chain(server.split(',').map(str::trim))
+        .chain(learned.iter().map(String::as_str))
+        .chain(path_urls)
+    {
+        if !s.is_empty()
+            && !v
+                .iter()
+                .any(|x| x.trim_end_matches('/') == s.trim_end_matches('/'))
+        {
             v.push(s.to_string());
         }
     }
     v
+}
+
+/// 从 ws(s):// 地址取出主机名。
+fn url_host(url: &str) -> &str {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let authority = rest.split('/').next().unwrap_or("");
+    if let Some(h) = authority.strip_prefix('[') {
+        h.split(']').next().unwrap_or(h)
+    } else {
+        authority
+            .rsplit_once(':')
+            .filter(|(_, p)| p.parse::<u16>().is_ok())
+            .map(|(h, _)| h)
+            .unwrap_or(authority)
+    }
+}
+
+/// 局域网、本机、Tailscale CGNAT（100.64/10）以及 .local / .ts.net 视为近端路径。
+fn is_lan_host(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".local") || h.ends_with(".lan") || h.ends_with(".ts.net") {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v) => {
+                v.is_loopback()
+                    || v.is_private()
+                    || v.is_link_local()
+                    || (v.octets()[0] == 100 && (v.octets()[1] & 0xc0) == 64)
+            }
+            std::net::IpAddr::V6(v) => {
+                v.is_loopback()
+                    || (v.segments()[0] & 0xfe00) == 0xfc00
+                    || (v.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    false
+}
+
+fn is_lan_url(url: &str, lan_server: &str, paths: &[NodePath]) -> bool {
+    let n = url.trim_end_matches('/');
+    if lan_server
+        .split(',')
+        .any(|s| s.trim().trim_end_matches('/') == n)
+    {
+        return true;
+    }
+    if paths
+        .iter()
+        .any(|p| !p.lan_url.is_empty() && p.lan_url.trim_end_matches('/') == n)
+    {
+        return true;
+    }
+    is_lan_host(url_host(url))
+}
+
+fn path_kind(url: &str, lan_server: &str, paths: &[NodePath]) -> &'static str {
+    if is_lan_url(url, lan_server, paths) {
+        "lan"
+    } else {
+        "wan"
+    }
+}
+
+/// 用户明确填写的局域网服务器（--lan-server / 本机页「局域网服务器」）。
+fn is_explicit_lan(url: &str, lan_server: &str) -> bool {
+    let n = url.trim_end_matches('/');
+    lan_server
+        .split(',')
+        .any(|s| !s.trim().is_empty() && s.trim().trim_end_matches('/') == n)
 }
 
 /// 本机记住的数字 ID：优先这台服务器分配的，其次同一组服务器里任一台分配的（换节点不变号）。
@@ -289,34 +453,99 @@ fn id_hint(dev: &DeviceState, srv: &str, cands: &[String]) -> String {
         .unwrap_or_default()
 }
 
+/// 探测一台服务器的 TCP 连接耗时；连不上为 None。
+async fn probe_rtt(c: &str) -> Option<Duration> {
+    let rest = c.split("://").nth(1).unwrap_or(c);
+    let authority = rest.split('/').next().unwrap_or("").to_string();
+    let tls = c.starts_with("wss://");
+    let target = if authority
+        .rsplit_once(':')
+        .is_some_and(|(_, p)| p.parse::<u16>().is_ok())
+        && !authority.ends_with(']')
+    {
+        authority
+    } else {
+        format!("{authority}:{}", if tls { 443 } else { 80 })
+    };
+    let t = Instant::now();
+    match tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::net::TcpStream::connect(target),
+    )
+    .await
+    {
+        Ok(Ok(_)) => Some(t.elapsed()),
+        _ => None,
+    }
+}
+
 /// 只有一台服务器时原样返回；多台时并发测 TCP 连接耗时，连得上的按快慢排在前面，连不上的按原顺序排在后面。
+#[cfg(test)]
 async fn order_by_latency(cands: Vec<String>) -> Vec<String> {
     if cands.len() < 2 {
         return cands;
     }
-    let probes = cands.iter().map(|c| {
-        let c = c.clone();
-        async move {
-            let rest = c.split("://").nth(1).unwrap_or(&c);
-            let authority = rest.split('/').next().unwrap_or("").to_string();
-            let tls = c.starts_with("wss://");
-            let target = if authority.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) && !authority.ends_with(']') {
-                authority
-            } else {
-                format!("{authority}:{}", if tls { 443 } else { 80 })
-            };
-            let t = Instant::now();
-            match tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(target)).await {
-                Ok(Ok(_)) => Some(t.elapsed()),
-                _ => None,
-            }
-        }
-    });
+    let probes = cands.iter().map(|c| probe_rtt(c));
     let rtts = futures_util::future::join_all(probes).await;
-    let mut v: Vec<(usize, Option<Duration>, String)> =
-        cands.into_iter().zip(rtts).enumerate().map(|(i, (c, r))| (i, r, c)).collect();
+    let mut v: Vec<(usize, Option<Duration>, String)> = cands
+        .into_iter()
+        .zip(rtts)
+        .enumerate()
+        .map(|(i, (c, r))| (i, r, c))
+        .collect();
     v.sort_by_key(|(i, r, _)| (r.is_none(), r.unwrap_or_default(), *i));
     v.into_iter().map(|(_, _, c)| c).collect()
+}
+
+/// 路径选择：连得上的局域网 / 虚拟内网地址优先，其次公网按延时；都连不上的按原顺序垫底。
+/// 只有一台时不探测，与旧版相同。
+async fn order_by_path(cands: Vec<String>, lan_server: &str, paths: &[NodePath]) -> Vec<String> {
+    if cands.len() < 2 {
+        return cands;
+    }
+    let probes = cands.iter().map(|c| probe_rtt(c));
+    let rtts = futures_util::future::join_all(probes).await;
+    let mut v: Vec<(usize, Option<Duration>, bool, bool, String)> = cands
+        .into_iter()
+        .zip(rtts)
+        .enumerate()
+        .map(|(i, (c, r))| {
+            let lan = is_lan_url(&c, lan_server, paths);
+            let explicit = is_explicit_lan(&c, lan_server);
+            (i, r, lan, explicit, c)
+        })
+        .collect();
+    // 可达优先；用户填写的局域网服务器优先；其他局域网其次；同类按延时；再按原顺序
+    v.sort_by_key(|(i, r, lan, explicit, _)| (r.is_none(), !*explicit, !*lan, r.unwrap_or_default(), *i));
+    v.into_iter().map(|(_, _, _, _, c)| c).collect()
+}
+
+/// 当前走的是公网、且有局域网候选可连时，返回那台局域网服务器。
+async fn better_lan(
+    current: &str,
+    cands: &[String],
+    lan_server: &str,
+    paths: &[NodePath],
+) -> Option<String> {
+    // 已经连在用户指定的局域网服务器上，不必再切
+    if is_explicit_lan(current, lan_server) {
+        return None;
+    }
+    // 没填局域网服务器、且当前已是局域网地址，保持现状
+    if lan_server.trim().is_empty() && is_lan_url(current, lan_server, paths) {
+        return None;
+    }
+    let lans: Vec<String> = cands
+        .iter()
+        .filter(|c| is_lan_url(c, lan_server, paths))
+        .cloned()
+        .collect();
+    if lans.is_empty() {
+        return None;
+    }
+    let ordered = order_by_path(lans, lan_server, paths).await;
+    let best = ordered.into_iter().next()?;
+    probe_rtt(&best).await.map(|_| best)
 }
 
 #[cfg(test)]
@@ -326,14 +555,27 @@ mod cluster_tests {
     #[test]
     fn server_candidates() {
         let mut dev = DeviceState::default();
-        assert_eq!(candidates("ws://a:8080", &dev), vec!["ws://a:8080"]);
-        assert_eq!(candidates("ws://a:8080, ws://b:8080/,ws://a:8080/", &dev), vec!["ws://a:8080", "ws://b:8080/"]);
-        dev.nodes.insert("ws://a:8080".into(), vec!["ws://a:8080".into(), "ws://c:8080".into()]);
-        assert_eq!(candidates("ws://a:8080", &dev), vec!["ws://a:8080", "ws://c:8080"]);
+        assert_eq!(candidates("ws://a:8080", "", &dev), vec!["ws://a:8080"]);
+        assert_eq!(
+            candidates("ws://a:8080, ws://b:8080/,ws://a:8080/", "", &dev),
+            vec!["ws://a:8080", "ws://b:8080/"]
+        );
+        assert_eq!(
+            candidates("ws://wan:8080", "ws://192.168.1.8:8080", &dev),
+            vec!["ws://192.168.1.8:8080", "ws://wan:8080"]
+        );
+        dev.nodes.insert(
+            "ws://a:8080".into(),
+            vec!["ws://a:8080".into(), "ws://c:8080".into()],
+        );
+        assert_eq!(
+            candidates("ws://a:8080", "", &dev),
+            vec!["ws://a:8080", "ws://c:8080"]
+        );
         // 换了服务器配置，不用旧集群的节点
-        assert_eq!(candidates("ws://x:8080", &dev), vec!["ws://x:8080"]);
+        assert_eq!(candidates("ws://x:8080", "", &dev), vec!["ws://x:8080"]);
         dev.ids.insert("ws://c:8080".into(), "123456789".into());
-        let c = candidates("ws://a:8080", &dev);
+        let c = candidates("ws://a:8080", "", &dev);
         assert_eq!(id_hint(&dev, "ws://a:8080", &c), "123456789");
         assert_eq!(id_hint(&dev, "ws://x:8080", &["ws://x:8080".into()]), "");
     }
@@ -345,6 +587,45 @@ mod cluster_tests {
         let dead = "ws://127.0.0.1:1".to_string();
         let v = order_by_latency(vec![dead.clone(), ok.clone()]).await;
         assert_eq!(v, vec![ok, dead]);
+    }
+
+    #[test]
+    fn lan_hosts_are_recognized() {
+        assert!(is_lan_host("192.168.1.10"));
+        assert!(is_lan_host("10.0.0.2"));
+        assert!(is_lan_host("100.64.1.8"));
+        assert!(is_lan_host("nas.local"));
+        assert!(is_lan_host("mac.ts.net"));
+        assert!(!is_lan_host("r.xtox.net"));
+        assert!(!is_lan_host("8.8.8.8"));
+        assert!(is_lan_url(
+            "ws://office.example:8080",
+            "ws://office.example:8080",
+            &[]
+        ));
+        let paths = [NodePath {
+            lan_url: "ws://files.example:8080".into(),
+            ..Default::default()
+        }];
+        assert!(is_lan_url("ws://files.example:8080", "", &paths));
+        assert_eq!(path_kind("ws://8.8.8.8:8080", "", &[]), "wan");
+        assert_eq!(path_kind("ws://192.168.0.2:8080", "", &[]), "lan");
+    }
+
+    #[tokio::test]
+    async fn path_order_prefers_reachable_lan() {
+        let lan = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let wan = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lan_u = format!("ws://{}", lan.local_addr().unwrap());
+        // 用公网字面量但指向本机另一个端口做不到；这里把“公网”候选标成显式非局域网：不可达的公网应垫底，可达局域网在前
+        let wan_u = "ws://8.8.8.8:1".to_string();
+        let v = order_by_path(vec![wan_u.clone(), lan_u.clone()], &lan_u, &[]).await;
+        assert_eq!(v[0], lan_u, "{v:?}");
+        assert_eq!(v[1], wan_u);
+        // 两台都是本机地址时，用户填写的局域网服务器仍优先
+        let other = format!("ws://{}", wan.local_addr().unwrap());
+        let v = order_by_path(vec![other.clone(), lan_u.clone()], &lan_u, &[]).await;
+        assert_eq!(v[0], lan_u, "{v:?}");
     }
 }
 
@@ -368,20 +649,32 @@ fn resolve_stun(server: &str, port: u16) -> Option<std::net::SocketAddr> {
         authority.split(':').next()?
     };
     let addrs: Vec<_> = (host, port).to_socket_addrs().ok()?.collect();
-    addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied()
+    addrs
+        .iter()
+        .find(|a| a.is_ipv4())
+        .or(addrs.first())
+        .copied()
 }
 
 pub(crate) fn enc(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()
 }
 
 /// 采集线程：running 为真时按 fps 采集并编码 JPEG，满了就丢帧（保证低延迟）。
-fn spawn_capture(running: Arc<AtomicBool>, tx: mpsc::Sender<Vec<u8>>, fps: u32, quality: u8, stats: Arc<StreamStats>) {
+fn spawn_capture(
+    running: Arc<AtomicBool>,
+    tx: mpsc::Sender<Vec<u8>>,
+    fps: u32,
+    quality: u8,
+    stats: Arc<StreamStats>,
+) {
     std::thread::spawn(move || {
         let mut cap = match capture::open() {
             Ok(c) => c,
@@ -416,7 +709,12 @@ fn spawn_capture(running: Arc<AtomicBool>, tx: mpsc::Sender<Vec<u8>>, fps: u32, 
                     };
                     let img = if img.width() > max_w {
                         let nh = img.height() * max_w / img.width();
-                        image::imageops::resize(&img, max_w, nh, image::imageops::FilterType::Triangle)
+                        image::imageops::resize(
+                            &img,
+                            max_w,
+                            nh,
+                            image::imageops::FilterType::Triangle,
+                        )
                     } else {
                         img
                     };
@@ -471,8 +769,17 @@ fn sanitize_view(v: &serde_json::Value) -> serde_json::Value {
                 continue;
             }
             match x {
-                serde_json::Value::Number(_) | serde_json::Value::Bool(_) | serde_json::Value::Null => { out.insert(k.clone(), x.clone()); }
-                serde_json::Value::String(s) => { out.insert(k.clone(), serde_json::Value::String(s.chars().take(80).collect())); }
+                serde_json::Value::Number(_)
+                | serde_json::Value::Bool(_)
+                | serde_json::Value::Null => {
+                    out.insert(k.clone(), x.clone());
+                }
+                serde_json::Value::String(s) => {
+                    out.insert(
+                        k.clone(),
+                        serde_json::Value::String(s.chars().take(80).collect()),
+                    );
+                }
                 _ => {}
             }
         }
@@ -480,7 +787,8 @@ fn sanitize_view(v: &serde_json::Value) -> serde_json::Value {
     serde_json::Value::Object(out)
 }
 
-type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// 读取本机主网卡 MAC 地址（用于局域网 Wake-on-LAN 远程唤醒，失败时返回空字符串）。
 fn primary_mac() -> &'static str {
@@ -511,7 +819,11 @@ fn primary_mac() -> &'static str {
                     let txt = String::from_utf8_lossy(&out.stdout);
                     for line in txt.lines() {
                         if let Some(rest) = line.trim().strip_prefix("ether ") {
-                            let m = rest.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                            let m = rest
+                                .split_whitespace()
+                                .next()
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
                             if m.len() == 17 && m != "00:00:00:00:00:00" {
                                 return m;
                             }
@@ -530,7 +842,14 @@ fn primary_mac() -> &'static str {
             {
                 let txt = String::from_utf8_lossy(&out.stdout);
                 for line in txt.lines() {
-                    let m = line.split(',').next().unwrap_or("").trim().trim_matches('"').replace('-', ":").to_ascii_lowercase();
+                    let m = line
+                        .split(',')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .trim_matches('"')
+                        .replace('-', ":")
+                        .to_ascii_lowercase();
                     if m.len() == 17 && m != "00:00:00:00:00:00" {
                         return m;
                     }
@@ -628,8 +947,22 @@ async fn session(
         println!("已连接服务器 {srv}（机器 ID：{}）", cfg.id);
         let mut l = local.lock().unwrap();
         l.server = srv.to_string();
+        let paths = dev
+            .node_paths
+            .get(&cfg.server)
+            .map(|p| p.as_slice())
+            .unwrap_or(&[]);
+        l.path = path_kind(srv, &cfg.lan_server, paths).to_string();
         l.connected_since = Some(Instant::now());
         l.last_error.clear();
+        println!(
+            "当前路径：{}",
+            if l.path == "lan" {
+                "局域网 / 虚拟内网"
+            } else {
+                "公网"
+            }
+        );
     }
     // 本会话登记的控制端（直连会话结束时只清掉自己的）
     let mut my_viewers: Vec<String> = Vec::new();
@@ -643,6 +976,8 @@ async fn session(
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
     let prev_clip = clip.out.lock().unwrap().replace(out_tx.clone());
     let mut ping = tokio::time::interval(Duration::from_secs(20));
+    let mut path_tick = tokio::time::interval(Duration::from_secs(15));
+    path_tick.tick().await; // 跳过立即触发的第一次
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut last_tick = Instant::now();
     // 被控策略：auto 直接放行；ask 第一次收到控制类消息时弹窗确认（结果经 ask_rx 回来，ask_gen 防止过期结果）；deny 一律拒绝
@@ -651,9 +986,15 @@ async fn session(
     let mut ask_gen = 0u64;
     let mut input_notice: Option<Instant> = None;
     let (ask_tx, mut ask_rx) = mpsc::unbounded_channel::<(u64, Option<bool>)>();
-    let kick = |msg: &str| Message::Text(serde_json::json!({"type": "kick_viewers", "msg": msg}).to_string());
+    let kick = |msg: &str| {
+        Message::Text(serde_json::json!({"type": "kick_viewers", "msg": msg}).to_string())
+    };
     // 设备 ID + 访问密码（只在经服务器的会话里）：认证中的请求，与认证通过的控制端（vid → 密码种类）
-    let pw = if direct.is_none() { local.lock().unwrap().pw.clone() } else { None };
+    let pw = if direct.is_none() {
+        local.lock().unwrap().pw.clone()
+    } else {
+        None
+    };
     let mut pw_resp = pwauth::Responder::default();
     let mut pw_granted: std::collections::HashMap<String, pwauth::Kind> = Default::default();
 
@@ -860,6 +1201,22 @@ async fn session(
                                 dev.save(state_path);
                             }
                         }
+                        // 结构化路径：含局域网地址，供同网时优先选用（旧版服务器不发）
+                        if let Some(list) = v["node_paths"].as_array() {
+                            let mut paths: Vec<NodePath> = list.iter().filter_map(|x| serde_json::from_value(x.clone()).ok()).take(32).collect();
+                            paths.retain(|p| {
+                                let ok = |u: &str| u.is_empty() || (u.len() <= 256 && (u.starts_with("ws://") || u.starts_with("wss://")));
+                                ok(&p.url) && ok(&p.lan_url) && (!p.url.is_empty() || !p.lan_url.is_empty())
+                            });
+                            if dev.node_paths.get(&cfg.server) != Some(&paths) {
+                                let lans: Vec<_> = paths.iter().filter(|p| !p.lan_url.is_empty()).map(|p| p.lan_url.as_str()).collect();
+                                if !lans.is_empty() {
+                                    println!("集群局域网入口：{}", lans.join("、"));
+                                }
+                                dev.node_paths.insert(cfg.server.clone(), paths);
+                                dev.save(state_path);
+                            }
+                        }
                     }
                     Some("webrtc_offer") => {
                         streams.retain(|s| s.sid == "jpeg" || !s.stop.load(Ordering::Relaxed));
@@ -958,6 +1315,19 @@ async fn session(
             _ = ping.tick() => {
                 if let Err(e) = sink.send(Message::Ping(Vec::new())).await { break Err(e.into()); }
             }
+            // 当前走公网、本机空闲时，若局域网入口已可达则切过去（有人正在控制时不打断）
+            _ = path_tick.tick(), if direct.is_none() => {
+                let idle = streams.is_empty() && my_viewers.is_empty();
+                if idle {
+                    let paths = dev.node_paths.get(&cfg.server).cloned().unwrap_or_default();
+                    let cands = candidates(&cfg.server, &cfg.lan_server, dev);
+                    if let Some(lan) = better_lan(srv, &cands, &cfg.lan_server, &paths).await {
+                        println!("局域网服务器 {lan} 可用，切换到局域网路径");
+                        let _ = sink.close().await;
+                        break Ok(());
+                    }
+                }
+            }
             // 每秒汇总各路画面的统计，发给查看端（agent_stats）并更新本机状态页
             _ = tick.tick() => {
                 let dt = last_tick.elapsed();
@@ -986,7 +1356,11 @@ async fn session(
         shells.close_all();
         files.close_all();
         let _ = input_tx.send(input::InputEvent::ReleaseAll);
-        local.lock().unwrap().viewers.retain(|x| !my_viewers.contains(&x.0));
+        local
+            .lock()
+            .unwrap()
+            .viewers
+            .retain(|x| !my_viewers.contains(&x.0));
         let mut out = clip.out.lock().unwrap();
         if out.as_ref().is_some_and(|o| o.same_channel(&out_tx)) {
             *out = prev_clip;
@@ -1009,7 +1383,15 @@ fn viewer_key(direct: Option<&str>, vid: &serde_json::Value) -> String {
 fn sync_display(input_tx: &std::sync::mpsc::Sender<input::InputEvent>) -> String {
     let list = capture::displays();
     let cur = capture::selected().min(list.len().saturating_sub(1));
-    let area = list.get(cur).filter(|_| list.len() > 1).map(|d| input::Rect { x: d.x, y: d.y, w: d.w as i32, h: d.h as i32 });
+    let area = list
+        .get(cur)
+        .filter(|_| list.len() > 1)
+        .map(|d| input::Rect {
+            x: d.x,
+            y: d.y,
+            w: d.w as i32,
+            h: d.h as i32,
+        });
     let _ = input_tx.send(input::InputEvent::SetArea(area));
     serde_json::json!({"type": "displays", "list": list, "cur": cur}).to_string()
 }
@@ -1040,6 +1422,7 @@ fn finish(
     shells.close_all();
     let mut l = local.lock().unwrap();
     l.connected_since = None;
+    l.path.clear();
     l.viewers.clear();
     l.streams.clear();
     l.views.clear();
@@ -1051,7 +1434,7 @@ fn finish(
 
 pub fn usage() -> ! {
     eprintln!(
-        "用法：\n  rdesk-agent [run] --server ws://host:8080 --token 令牌 [--name 名称] [--fps 15] [--bitrate 2500] [--access auto|ask|deny]\n  \
+        "用法：\n  rdesk-agent [run] --server ws://host:8080 --token 令牌 [--lan-server ws://局域网:8080] [--name 名称] [--fps 15] [--bitrate 2500] [--access auto|ask|deny]\n  \
          rdesk-agent install --server ... --token ... [--name 名称]   安装为开机自启服务\n  \
          rdesk-agent install --join 加入码或加入链接 [--name 名称]   用管理员给的加入码安装（自动换成令牌）\n  \
          rdesk-agent uninstall                                     卸载服务\n  \
@@ -1101,11 +1484,23 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
         };
         match desktop::redeem_join(&server, &code).await {
             Ok(j) => {
-                println!("已加入「{}」（服务器 {server}）", if j.name.is_empty() { &j.domain } else { &j.name });
+                println!(
+                    "已加入「{}」（服务器 {server}）",
+                    if j.name.is_empty() {
+                        &j.domain
+                    } else {
+                        &j.name
+                    }
+                );
                 cfg.server = server.clone();
                 cfg.token = j.token.clone();
                 rest = without_args(&rest, &["--join", "--server", "--token"]);
-                rest.extend(["--server".to_string(), server, "--token".to_string(), j.token]);
+                rest.extend([
+                    "--server".to_string(),
+                    server,
+                    "--token".to_string(),
+                    j.token,
+                ]);
             }
             Err(e) => {
                 eprintln!("加入失败：{e:#}");
@@ -1150,7 +1545,8 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
             return;
         }
         "console" => {
-            if let Err(e) = service::open_console(cfg.server.split(',').next().unwrap_or("").trim()) {
+            if let Err(e) = service::open_console(cfg.server.split(',').next().unwrap_or("").trim())
+            {
                 eprintln!("{e:#}");
                 std::process::exit(1);
             }
@@ -1179,7 +1575,11 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
                 };
                 match desktop::spawn_background(&extra, !cfg.no_open) {
                     Ok(()) => {
-                        println!("rdesk 已在后台运行，界面：http://127.0.0.1:{}/（日志：{}）", cfg.status_port, service::log_file().display());
+                        println!(
+                            "rdesk 已在后台运行，界面：http://127.0.0.1:{}/（日志：{}）",
+                            cfg.status_port,
+                            service::log_file().display()
+                        );
                         return;
                     }
                     // 放不到后台就留在前台运行
@@ -1224,10 +1624,12 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
     let local = Arc::new(std::sync::Mutex::new(Local {
         server: cfg.server.clone(),
         // 连上服务器前先显示上次分配的数字 ID
-        id: id_hint(&dev, "", &candidates(&cfg.server, &dev)),
+        id: id_hint(&dev, "", &candidates(&cfg.server, &cfg.lan_server, &dev)),
         cert: dev.cert.as_ref().and_then(CertState::view),
         lan: cfg.lan.then(lan::Lan::new),
-        pw: Some(Arc::new(pwauth::Pw::load(Some(state_path.with_file_name("pw.json"))))),
+        pw: Some(Arc::new(pwauth::Pw::load(Some(
+            state_path.with_file_name("pw.json"),
+        )))),
         host: cfg.id.clone(),
         name: cfg.name.clone(),
         desktop: cfg.desktop,
@@ -1254,24 +1656,51 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
             }
         });
     }
-    status::spawn(cfg.status_port, local.clone(), ctl_tx, desktop_mode, cfg.open);
+    status::spawn(
+        cfg.status_port,
+        local.clone(),
+        ctl_tx,
+        desktop_mode,
+        cfg.open,
+    );
     // 局域网发现：用上次保存的设备证书先开始，连上服务器拿到新证书后更新
     if let Some(l) = local.lock().unwrap().lan.clone() {
-        if let Some(i) = dev.cert.as_ref().and_then(|c| c.identity(&dev.key, &cfg.name, lan_info(&cfg))) {
+        if let Some(i) = dev
+            .cert
+            .as_ref()
+            .and_then(|c| c.identity(&dev.key, &cfg.name, lan_info(&cfg)))
+        {
             l.set_identity(i);
         }
         lan::spawn(l);
     }
-    println!("被控策略：{}", match cfg.access { Access::Auto => "自动允许（有人连接时通知）", Access::Ask => "每次需本机确认", Access::Deny => "禁止远程控制" });
+    println!(
+        "被控策略：{}",
+        match cfg.access {
+            Access::Auto => "自动允许（有人连接时通知）",
+            Access::Ask => "每次需本机确认",
+            Access::Deny => "禁止远程控制",
+        }
+    );
 
     let input_tx = spawn_input();
     let clip_out = Arc::new(std::sync::Mutex::new(None));
-    let clip = Clip { h: clipboard::spawn(clip_out.clone(), input_tx.clone()), cursor: cursor::spawn(clip_out.clone()), out: clip_out };
+    let clip = Clip {
+        h: clipboard::spawn(clip_out.clone(), input_tx.clone()),
+        cursor: cursor::spawn(clip_out.clone()),
+        out: clip_out,
+    };
     // 同域设备直连控制：被控策略可能在桌面版里改，所以每次连服务器前同步一次
     let direct_cfg = Arc::new(std::sync::Mutex::new(cfg.clone()));
     let direct_tx = local.lock().unwrap().lan.clone().map(|l| {
         let (tx, rx) = mpsc::unbounded_channel();
-        spawn_direct(rx, direct_cfg.clone(), input_tx.clone(), clip.clone(), local.clone());
+        spawn_direct(
+            rx,
+            direct_cfg.clone(),
+            input_tx.clone(),
+            clip.clone(),
+            local.clone(),
+        );
         (l, tx)
     });
     let mut backoff = 1u64;
@@ -1298,25 +1727,36 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
         if desktop_mode || follow_desktop {
             let s = desktop::load();
             (cfg.server, cfg.token) = s.effective();
-            cfg.name = if s.name.trim().is_empty() { host_name.clone() } else { s.name.trim().to_string() };
+            cfg.lan_server = s.lan_server.clone();
+            cfg.name = if s.name.trim().is_empty() {
+                host_name.clone()
+            } else {
+                s.name.trim().to_string()
+            };
             cfg.access = Access::parse(&s.access).unwrap_or(Access::Auto);
             {
                 let mut l = local.lock().unwrap();
                 l.server = cfg.server.clone();
                 l.name = cfg.name.clone();
                 l.access = cfg.access.as_str();
-                l.id = id_hint(&dev, "", &candidates(&cfg.server, &dev));
+                l.id = id_hint(&dev, "", &candidates(&cfg.server, &cfg.lan_server, &dev));
                 if !s.configured() {
                     l.last_error = "尚未设置服务器地址和设备注册令牌".into();
                 }
             }
             if !s.configured() && follow_desktop {
-                eprintln!("用户的 rdesk 还没有设置服务器（{}），30 秒后再看", desktop::settings_path().display());
+                eprintln!(
+                    "用户的 rdesk 还没有设置服务器（{}），30 秒后再看",
+                    desktop::settings_path().display()
+                );
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 continue;
             }
             if !s.configured() {
-                println!("等待在本机页面 http://127.0.0.1:{}/ 填写服务器设置…", cfg.status_port);
+                println!(
+                    "等待在本机页面 http://127.0.0.1:{}/ 填写服务器设置…",
+                    cfg.status_port
+                );
                 loop {
                     match ctl_rx.recv().await {
                         Some(status::Ctl::Reload) => break,
@@ -1332,7 +1772,13 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
             l.set_direct(direct_access(cfg.access).map(|_| tx.clone()));
         }
         // 依次尝试各台服务器（多台时最快的在前），连上一台就用它；断开后重新选
-        let cands = order_by_latency(candidates(&cfg.server, &dev)).await;
+        let paths = dev.node_paths.get(&cfg.server).cloned().unwrap_or_default();
+        let cands = order_by_path(
+            candidates(&cfg.server, &cfg.lan_server, &dev),
+            &cfg.lan_server,
+            &paths,
+        )
+        .await;
         let mut conn = None;
         for srv in &cands {
             let hint = id_hint(&dev, srv, &cands);
@@ -1348,8 +1794,24 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
             }
         }
         match conn {
-            Some((srv, ws)) => match session(&cfg, &srv, ws, &input_tx, &clip, &mut ctl_rx, &local, &mut dev, &state_path, None).await {
-                Ok(()) => { eprintln!("连接关闭"); backoff = 1; }
+            Some((srv, ws)) => match session(
+                &cfg,
+                &srv,
+                ws,
+                &input_tx,
+                &clip,
+                &mut ctl_rx,
+                &local,
+                &mut dev,
+                &state_path,
+                None,
+            )
+            .await
+            {
+                Ok(()) => {
+                    eprintln!("连接关闭");
+                    backoff = 1;
+                }
                 Err(e) => eprintln!("连接错误：{e:#}"),
             },
             None if cands.len() > 1 => eprintln!("{} 台服务器都连不上", cands.len()),
@@ -1379,7 +1841,13 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
 mod join_args_tests {
     #[test]
     fn join_args_are_rewritten() {
-        let a: Vec<String> = ["--join", "K7QM-48TZ", "--name", "pc", "--server", "ws://x"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(super::without_args(&a, &["--join", "--server", "--token"]), vec!["--name", "pc"]);
+        let a: Vec<String> = ["--join", "K7QM-48TZ", "--name", "pc", "--server", "ws://x"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            super::without_args(&a, &["--join", "--server", "--token"]),
+            vec!["--name", "pc"]
+        );
     }
 }

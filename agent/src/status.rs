@@ -87,6 +87,7 @@ fn config_json() -> serde_json::Value {
         "server": s.effective().0,
         // 用户填写的服务器地址
         "own_server": s.server,
+        "lan_server": s.lan_server,
         "host": host,
         "default_server": crate::desktop::DEFAULT_SERVER,
         "domain_name": s.domain_name,
@@ -105,7 +106,18 @@ fn config_json() -> serde_json::Value {
 fn save_config(body: &[u8]) -> Result<(), String> {
     let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| "请求格式错误".to_string())?;
     let mut s = crate::desktop::load();
-    s.server = crate::desktop::normalize_server(v["server"].as_str().unwrap_or("")).map_err(|e| e.to_string())?;
+    let server = v["server"].as_str().unwrap_or("").trim();
+    // 旧页面不传 lan_server 时保留已保存的局域网服务器
+    let lan = if v.get("lan_server").is_some() {
+        v["lan_server"].as_str().unwrap_or("").trim().to_string()
+    } else {
+        s.lan_server.clone()
+    };
+    if server.is_empty() && lan.is_empty() {
+        return Err("请填写服务器地址或局域网服务器".into());
+    }
+    s.server = if server.is_empty() { String::new() } else { crate::desktop::normalize_server(server).map_err(|e| e.to_string())? };
+    s.lan_server = if lan.is_empty() { String::new() } else { crate::desktop::normalize_server(&lan).map_err(|e| format!("局域网服务器：{e}"))? };
     let token = v["token"].as_str().unwrap_or("").trim();
     if token.len() > 512 || token.chars().any(|c| c.is_control()) {
         return Err("设备注册令牌格式不正确".into());

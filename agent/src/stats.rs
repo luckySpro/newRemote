@@ -171,6 +171,8 @@ pub fn agent_info(os_version: &str) -> Value {
 #[derive(Default)]
 pub struct Local {
     pub server: String,
+    /// 当前路径：lan（局域网 / 虚拟内网）或 wan（公网）；未连接时为空
+    pub path: String,
     pub id: String,   // 服务器分配的数字设备 ID（未分配时为空）
     pub host: String, // 机器 ID（默认主机名）
     pub name: String,
@@ -200,6 +202,7 @@ impl Local {
         let fresh = Duration::from_secs(6);
         json!({
             "server": self.server,
+            "path": self.path,
             "id": self.id,
             "host": self.host,
             "name": self.name,
