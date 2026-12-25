@@ -1,6 +1,7 @@
 name: build
 
 # 推送到任意分支：编译全部平台并上传构建产物
+#   产物只保留 3 天（省 Actions 存储额度），正式安装包以 Release 附件为准，不受影响
 # 自动发布：推送（合并）到 main 时，若 agent/Cargo.toml 的版本 X.Y.Z 还没有 vX.Y.Z 标签，
 #   全部平台编译通过后就在这次提交上建标签并发 Release（只需改版本号再合并，不用手动打标签）
 # 推送 v* 标签（如 v0.2.0）：同样创建 GitHub Release 并附上所有文件
@@ -98,6 +99,7 @@ jobs:
         with:
           name: rdesk-server-go-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/*
+          retention-days: 3
 
   # Rust 服务端（瘦构建：只含 server feature，不含采集/编码/键鼠依赖），部署到服务器用这个
   server:
@@ -141,6 +143,7 @@ jobs:
         with:
           name: rdesk-server-${{ matrix.name }}
           path: dist/*
+          retention-days: 3
 
   # 一体化客户端：Agent + 内置服务端（rdesk-agent server ...）
   agent:
@@ -179,6 +182,7 @@ jobs:
         with:
           name: rdesk-agent-${{ matrix.name }}
           path: dist/*
+          retention-days: 3
 
       # ---- 桌面 App（Tauri，app/）：rdesk-agent 作为随包程序装在一起 ----
       - name: desktop app
@@ -224,6 +228,7 @@ jobs:
         with:
           name: rdesk-desktop-${{ matrix.name }}
           path: desktop/*
+          retention-days: 3
 
   release:
     if: startsWith(needs.plan.outputs.tag, 'v')
